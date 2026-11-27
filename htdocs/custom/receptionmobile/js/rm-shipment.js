@@ -6,7 +6,8 @@
  * Pose les classes utilisées par css/rm-shipment.css (voir l'en-tête de ce fichier) :
  * - création depuis une commande : en-tête en colonne, une fiche par ligne de commande avec ses sous-lignes
  *   d'entrepôt ou de lot, outils « remplir / remettre à 0 » sortis de l'en-tête masqué ;
- * - fiche : ligne en modification (quantité / entrepôt / lot) et libellés des autres lignes ;
+ * - fiche : ligne en modification (quantité / entrepôt / lot) et libellés des autres lignes ; poids et volume calculés
+ *   à 0 marqués rm-ship-zero (masqués sous 600 px, choix de Jose du 27/11) ;
  * - onglet « Expéditions » de la commande : lignes de la commande en fiches, expéditions déjà faites en fiches (moteur commun).
  * 1.3.0 : onglets Contacts et Fichiers joints, fichiers et événements de la fiche, boutons d'action : couche commune
  * (body.rm-shared), activée ci-dessous.
@@ -232,6 +233,16 @@
 		});
 	}
 
+	/* Card lines: calculated weight and volume equal to 0 take no place on small screens (choice of Jose, 27/11) */
+	function zeroWeightVolume() {
+		Array.prototype.forEach.call(document.querySelectorAll('#tablelines tr:not(.liste_titre) > td.linecolweight, #tablelines tr:not(.liste_titre) > td.linecolvolume'), function (td) {
+			var m = text(td).replace(',', '.').match(/-?\d+(\.\d+)?/);
+			if (m && parseFloat(m[0]) === 0) {
+				td.classList.add('rm-ship-zero');
+			}
+		});
+	}
+
 	function init() {
 		pm = window.PichinovMobile;
 		var page = pm ? pm.page() : null;
@@ -242,6 +253,7 @@
 		if (file === 'card') {
 			createForm();
 			editLine();
+			zeroWeightVolume();
 			orderRemainderForm();
 		} else if (file === 'shipment') {
 			orderLines();

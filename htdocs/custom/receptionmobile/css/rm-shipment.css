@@ -7,7 +7,7 @@
  *   form.rm-ship-createform (création depuis une commande), table.rm-ship-stack (libellé au-dessus du champ),
  *   table.rm-ship-lines + tr.rm-ship-main / tr.rm-ship-sub (quantités à expédier par entrepôt ou par lot),
  *   p.rm-ship-qtytools (remplir / remettre à 0), td.rm-ship-editcell / td.rm-ship-savecell (ligne modifiée),
- *   table.rm-ship-orderlines (onglet « Expéditions » de la commande).
+ *   table.rm-ship-orderlines (onglet « Expéditions » de la commande), td.rm-ship-zero (poids / volume calculés à 0).
  * 1.3.0 : tableaux en fiches des onglets (expéditions de la commande, contacts, fichiers) et formulaires d'ajout de
  * contact : couche commune (body.rm-shared de css/receptionmobile.css).
  */
@@ -200,6 +200,22 @@
 		padding: 12px !important;
 		font-size: 1.05em;
 		box-sizing: border-box;
+	}
+
+	/* ===== Fiche : ordre des valeurs d'une ligne (choix de Jose, 27/11) : quantité à expédier et entrepôt en tête,
+	   puis lot, quantité commandée, autres expéditions, poids et volume ; modifier / supprimer restent en bas ===== */
+	body.rm-obj-shipment.rm-page-card #tablelines tr:not(.rm-createrow) > td.linecolqtytoship,
+	body.rm-obj-shipment.rm-page-card #tablelines tr:not(.rm-createrow) > td.linecolqtyshipped,
+	body.rm-obj-shipment.rm-page-card #tablelines tr.rm-editrow > td.rm-ship-editcell { order: 1; }
+	body.rm-obj-shipment.rm-page-card #tablelines tr:not(.rm-createrow) > td.linecolwarehousesource { order: 2; }
+	body.rm-obj-shipment.rm-page-card #tablelines tr:not(.rm-createrow) > td.linecolbatch { order: 3; }
+	body.rm-obj-shipment.rm-page-card #tablelines tr:not(.rm-createrow) > td.linecolqty { order: 4; }
+	body.rm-obj-shipment.rm-page-card #tablelines tr:not(.rm-createrow) > td.linecolqtyinothershipments { order: 5; }
+	body.rm-obj-shipment.rm-page-card #tablelines tr:not(.rm-createrow) > td.linecolweight { order: 6; }
+	body.rm-obj-shipment.rm-page-card #tablelines tr:not(.rm-createrow) > td.linecolvolume { order: 7; }
+	/* Poids et volume calculés à 0 : masqués (classe posée par le script) */
+	body.rm-obj-shipment.rm-page-card #tablelines tr > td.rm-ship-zero {
+		display: none !important;
 	}
 
 	/* ===== Fiche : ligne en modification ===== */
