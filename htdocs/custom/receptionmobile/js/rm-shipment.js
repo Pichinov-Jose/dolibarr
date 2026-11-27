@@ -7,12 +7,19 @@
  * - création depuis une commande : en-tête en colonne, une fiche par ligne de commande avec ses sous-lignes
  *   d'entrepôt ou de lot, outils « remplir / remettre à 0 » sortis de l'en-tête masqué ;
  * - fiche : ligne en modification (quantité / entrepôt / lot) et libellés des autres lignes ;
- * - onglet « Expéditions » de la commande, onglets Contacts et Fichiers joints : tableaux en fiches.
+ * - onglet « Expéditions » de la commande : lignes de la commande en fiches, expéditions déjà faites en fiches (moteur commun).
+ * 1.3.0 : onglets Contacts et Fichiers joints, fichiers et événements de la fiche, boutons d'action : couche commune
+ * (body.rm-shared), activée ci-dessous.
  * Les classes sont posées sur tous les écrans ; seules les règles sous 600 px les utilisent. Le seul déplacement
  * d'élément (outils de quantité) n'a lieu que sous 600 px.
  */
 (function () {
 	'use strict';
+
+	// Shared layer of the common script: to be set when this script loads, before the page is ready
+	if (window.PichinovMobile) {
+		window.PichinovMobile.shared = true;
+	}
 
 	var pm = null;
 
@@ -191,52 +198,7 @@
 		});
 	}
 
-	/* ---------- Tableaux des onglets ---------- */
-
-	/* One card per row: labels from the title, main cell, empty cells hidden, action buttons at the bottom */
-	function cards(table, mainindex) {
-		if (!table || table.classList.contains('rm-ship-cards')) {
-			return;
-		}
-		table.classList.add('rm-ship-cards');
-		var labels = headerLabels(titleRow(table));
-		Array.prototype.forEach.call(table.rows, function (tr) {
-			if (tr.classList.contains('liste_titre') || tr.cells.length < 2) {
-				return;	// Title, or « No record » row
-			}
-			var pos = 0;
-			Array.prototype.forEach.call(tr.cells, function (td) {
-				var i = pos;
-				pos += td.colSpan;
-				if (i === mainindex) {
-					td.classList.add('rm-main');
-					return;
-				}
-				if (td.querySelector('input.checkforselect')) {
-					td.classList.add('rm-empty');
-					return;
-				}
-				if (isEmptyCell(td)) {
-					td.classList.add('rm-empty');
-					return;
-				}
-				if (!labels[i] && text(td) === '' && td.querySelector('a')) {
-					td.classList.add('rm-actions');
-					return;
-				}
-				if (td.classList.contains('actionbuttons')) {
-					td.classList.add('rm-actions');
-					return;
-				}
-				if (labels[i]) {
-					td.setAttribute('data-rm-label', labels[i]);
-				}
-				if (text(td).length > 40) {
-					td.classList.add('rm-wide');	// A description: the whole width
-				}
-			});
-		});
-	}
+	/* ---------- Onglet « Expéditions » de la commande ---------- */
 
 	/* Order tab « Shipments »: lines of the order (ordered, shipped, remaining, stock) */
 	function orderLines() {
@@ -270,15 +232,6 @@
 		});
 	}
 
-	/* Contacts tab: empty cells of the add forms take no place */
-	function contactForms() {
-		Array.prototype.forEach.call(document.querySelectorAll('.tableforcontact > .tagtr > .tagtd'), function (td) {
-			if (isEmptyCell(td)) {
-				td.classList.add('rm-empty');
-			}
-		});
-	}
-
 	function init() {
 		pm = window.PichinovMobile;
 		var page = pm ? pm.page() : null;
@@ -292,16 +245,9 @@
 			orderRemainderForm();
 		} else if (file === 'shipment') {
 			orderLines();
-			// Shipments already made for this order
+			// Shipments already made for this order: one card each, the shipment ref first
 			Array.prototype.forEach.call(document.querySelectorAll('table.liste'), function (table) {
-				cards(table, 0);
-			});
-		} else if (file === 'contact') {
-			contactForms();
-			cards(document.querySelector('table.liste'), -1);
-		} else if (file === 'document') {
-			Array.prototype.forEach.call(document.querySelectorAll('table.liste'), function (table) {
-				cards(table, 0);
+				pm.cards(table);
 			});
 		}
 	}

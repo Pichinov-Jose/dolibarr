@@ -7,7 +7,9 @@
  *   form.rm-ship-createform (création depuis une commande), table.rm-ship-stack (libellé au-dessus du champ),
  *   table.rm-ship-lines + tr.rm-ship-main / tr.rm-ship-sub (quantités à expédier par entrepôt ou par lot),
  *   p.rm-ship-qtytools (remplir / remettre à 0), td.rm-ship-editcell / td.rm-ship-savecell (ligne modifiée),
- *   table.rm-ship-orderlines (onglet « Expéditions » de la commande), table.rm-ship-cards (tableaux des onglets).
+ *   table.rm-ship-orderlines (onglet « Expéditions » de la commande).
+ * 1.3.0 : tableaux en fiches des onglets (expéditions de la commande, contacts, fichiers) et formulaires d'ajout de
+ * contact : couche commune (body.rm-shared de css/receptionmobile.css).
  */
 
 @media (max-width: 600px) {
@@ -19,7 +21,6 @@
 	body.rm-obj-shipment form.rm-ship-createform textarea,
 	body.rm-obj-shipment .orderremainder-form input[type=text],
 	body.rm-obj-shipment .orderremainder-form select,
-	body.rm-obj-shipment .tableforcontact select,
 	body.rm-obj-shipment #tablelines tr.rm-editrow input[type=text] {
 		font-size: 16px;
 	}
@@ -258,9 +259,7 @@
 	}
 
 	/* ===== Onglet « Expéditions » de la commande : une fiche par ligne de commande ===== */
-	body.rm-obj-shipment.rm-page-tab .div-table-responsive-no-min:has(> table.rm-ship-orderlines),
-	body.rm-obj-shipment.rm-page-tab .div-table-responsive-no-min:has(> table.rm-ship-cards),
-	body.rm-obj-shipment.rm-page-tab .div-table-responsive:has(> table.rm-ship-cards) {
+	body.rm-obj-shipment.rm-page-tab .div-table-responsive-no-min:has(> table.rm-ship-orderlines) {
 		overflow-x: visible;
 	}
 	body.rm-obj-shipment table.rm-ship-orderlines,
@@ -328,124 +327,5 @@
 		margin: 6px 0 !important;
 		padding: 12px !important;
 		box-sizing: border-box;
-	}
-
-	/* ===== Tableaux des onglets (expéditions de la commande, contacts, fichiers) : une fiche par ligne ===== */
-	body.rm-obj-shipment table.rm-ship-cards,
-	body.rm-obj-shipment table.rm-ship-cards > tbody,
-	body.rm-obj-shipment table.rm-ship-cards > thead {
-		display: block;
-		width: 100% !important;
-	}
-	body.rm-obj-shipment table.rm-ship-cards tr.liste_titre {
-		display: none;
-	}
-	body.rm-obj-shipment table.rm-ship-cards tr {
-		height: auto !important;
-		display: grid;
-		grid-template-columns: repeat(2, minmax(0, 1fr));
-		column-gap: 12px;
-		row-gap: 2px;
-		padding: 10px 8px;
-		border-bottom: 1px solid #d0d0d0;
-	}
-	body.rm-obj-shipment table.rm-ship-cards tr > td {
-		display: block;
-		justify-self: stretch;
-		margin: 0 !important;
-		height: auto !important;
-		width: auto !important;
-		min-width: 0 !important;
-		max-width: none !important;
-		padding: 2px 0 !important;
-		border: 0 !important;
-		text-align: left !important;
-		white-space: normal !important;
-		overflow-wrap: anywhere;
-	}
-	body.rm-obj-shipment table.rm-ship-cards tr > td[colspan] {
-		grid-column: 1 / -1;
-	}
-	body.rm-obj-shipment table.rm-ship-cards tr > td[data-rm-label]::before {
-		content: attr(data-rm-label);
-		display: block;
-		font-size: 0.78em;
-		opacity: 0.65;
-	}
-	body.rm-obj-shipment table.rm-ship-cards tr > td.rm-main {
-		grid-column: 1 / -1;
-		font-weight: 600;
-	}
-	body.rm-obj-shipment table.rm-ship-cards tr > td.rm-wide {
-		grid-column: 1 / -1;
-	}
-	body.rm-obj-shipment table.rm-ship-cards tr > td.rm-empty {
-		display: none !important;
-	}
-	/* Boutons d'action (supprimer, modifier, aperçu) : en bas à droite, cibles tactiles */
-	body.rm-obj-shipment table.rm-ship-cards tr > td.rm-actions {
-		grid-column: 1 / -1;
-		text-align: right !important;
-	}
-	body.rm-obj-shipment table.rm-ship-cards tr > td.rm-actions a {
-		display: inline-block;
-		padding: 8px 12px;
-		font-size: 1.15em;
-	}
-
-	/* ===== Onglet Contacts : formulaires d'ajout en colonne ===== */
-	body.rm-obj-shipment .div-table-responsive-no-min:has(> .tableforcontact) {
-		overflow-x: visible;
-	}
-	body.rm-obj-shipment .tableforcontact {
-		display: block;
-		width: 100% !important;
-	}
-	body.rm-obj-shipment .tableforcontact > .tagtr {
-		display: flex;
-		flex-direction: column;
-		align-items: stretch;
-		gap: 6px;
-		padding: 10px 8px;
-		border-bottom: 1px solid #d0d0d0;
-	}
-	body.rm-obj-shipment .tableforcontact > .tagtr.liste_titre {
-		display: none;
-	}
-	body.rm-obj-shipment .tableforcontact > .tagtr > .tagtd {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		margin: 0 !important;
-		width: auto !important;
-		min-width: 0 !important;
-		max-width: none !important;
-		padding: 0 !important;
-		border: 0 !important;
-		white-space: normal !important;
-	}
-	body.rm-obj-shipment .tableforcontact > .tagtr > .tagtd:empty,
-	body.rm-obj-shipment .tableforcontact > .tagtr > .tagtd.rm-empty {
-		display: none;
-	}
-	body.rm-obj-shipment .tableforcontact .select2-container,
-	body.rm-obj-shipment .tableforcontact select:not(.select2-hidden-accessible) {
-		flex: 1 1 auto;
-		width: 100% !important;
-		max-width: none !important;
-		min-width: 0 !important;
-	}
-	body.rm-obj-shipment .tableforcontact .select2-selection--single {
-		width: 100% !important;
-		max-width: none !important;
-		box-sizing: border-box;
-		min-height: 40px;
-		display: flex;
-		align-items: center;
-	}
-	body.rm-obj-shipment .tableforcontact input[type=submit] {
-		width: 100%;
-		padding: 10px !important;
-		margin: 0 !important;
 	}
 }

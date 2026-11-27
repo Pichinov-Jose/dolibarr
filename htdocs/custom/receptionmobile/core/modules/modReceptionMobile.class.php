@@ -37,10 +37,10 @@ class modReceptionMobile extends DolibarrModules
 		$this->module_position = '94';
 		$this->name = preg_replace('/^mod/i', '', get_class($this));
 		$this->description = 'Mobile : réceptions, commandes, factures, expéditions et produits adaptés aux petits écrans (terminal Android DT50, téléphone)';
-		$this->descriptionlong = 'Sous 600 px de large, sur les pages de réception : une fiche par ligne de réception et par réception de la liste, formulaire d\'ajout de ligne en une colonne, popup de création de produit en plein écran, sélection automatique du produit scanné quand la recherche ne trouve qu\'un résultat. Aucune modification du cœur.';
+		$this->descriptionlong = 'Sous 600 px de large, sur les réceptions, commandes clients et fournisseurs, factures clients et fournisseurs, expéditions et produits : une fiche par ligne de document et par ligne de liste, formulaires d\'ajout et de modification de ligne en une colonne, onglets (contacts, fichiers joints, événements, notes) et blocs de la fiche (fichiers, derniers événements, objets liés) en fiches, filtres derrière un bouton, popups en plein écran, sélection automatique du produit scanné quand la recherche ne trouve qu\'un résultat. Aucune modification du cœur.';
 		$this->editor_name = 'Pichinov';
 		$this->editor_url = 'https://www.pichinov.com';
-		$this->version = '1.2.0';
+		$this->version = '1.3.0';
 		$this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
 		$this->picto = 'dolly';
 		$this->langfiles = array('receptionmobile@receptionmobile');

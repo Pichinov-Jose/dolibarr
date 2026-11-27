@@ -6,7 +6,11 @@
  * - documents à lignes (rm-doc) : libellé de colonne sur chaque cellule de #tablelines (data-rm-label), ligne de
  *   saisie marquée rm-createrow, sous 600 px éditeur de description replié et bouton « Lignes » ;
  * - listes : une fiche par ligne (libellés, cellule principale rm-main, filtres derrière un bouton) ;
- * - popups contenant une page : plein écran ; réceptions : aides au scan.
+ * - popups contenant une page : plein écran ; réceptions : aides au scan ;
+ * - couche commune (body.rm-shared) : blocs présents sur tous les objets — onglets Contacts, Fichiers joints, Notes,
+ *   Événements, fichiers et derniers événements de la fiche, objets liés, formulaires d'ajout et de modification de
+ *   ligne, boutons d'action, ligne de total et filtres complémentaires des listes. Un objet l'active depuis son script
+ *   (window.PichinovMobile.shared = true, au chargement) ; les réceptions l'ont toujours ; ?rmshared=1 la prévisualise.
  * Fonctions exposées dans window.PichinovMobile pour les scripts par objet (js/rm-<objet>.js).
  * Chargé sur toutes les pages par Dolibarr (module_parts js) : ne fait rien hors des pages prises en charge.
  */
@@ -331,7 +335,472 @@
 		});
 	}
 
+	/* ==================== Couche commune : blocs présents sur tous les objets ==================== */
+
+	var API = {};
+
+	/* Shared layer on: receptions (no script of their own), an object whose script set PichinovMobile.shared = true
+	   at load (its own copies of these blocks are gone), or a preview with ?rmshared=1 in the address */
+	function sharedOn() {
+		return !!(PAGE && (PAGE.key === 'reception' || API.shared === true || /[?&]rmshared=1(&|$)/.test(window.location.search)));
+	}
+
+	function pageFile() {
+		return (window.location.pathname.match(/\/([a-zA-Z_]+)\.php$/) || [])[1] || '';
+	}
+
+	/* Column of each cell, colspans counted */
+	function columnsOf(tr) {
+		var cols = [];
+		var col = 0;
+		Array.prototype.forEach.call(tr.cells, function (cell) {
+			cols.push(col);
+			col += cell.colSpan || 1;
+		});
+		return cols;
+	}
+
+	/* Text of a column title before its first line break (« Qté à ventiler <br> Vider »), form controls left out */
+	function firstText(cell) {
+		var out = '';
+		for (var n = cell.firstChild; n; n = n.nextSibling) {
+			if (n.nodeName === 'BR') {
+				break;
+			}
+			if (n.nodeType === 3) {
+				out += n.nodeValue;
+			} else if (n.nodeType === 1 && !n.matches('script, select, input, a, .select2, button')) {
+				out += n.textContent;
+			}
+		}
+		out = out.replace(/\s+/g, ' ').trim();
+		return (out.length <= 40 ? out : '');
+	}
+
+	/* Label of each column (by position) from a title row */
+	function headLabels(head) {
+		var labels = {};
+		if (!head) {
+			return labels;
+		}
+		var cols = columnsOf(head);
+		Array.prototype.forEach.call(head.cells, function (cell, i) {
+			var label = firstText(cell) || titleText(cell);
+			if (label !== '') {
+				labels[cols[i]] = label;
+			}
+		});
+		return labels;
+	}
+
+	/* A field the user can type in or choose from (hidden inputs and buttons excluded) */
+	function hasField(el) {
+		return !!el.querySelector('input:not([type="hidden"]):not([type="submit"]):not([type="button"]):not([type="image"]), select, textarea');
+	}
+
+	function isEmptyCell(td) {
+		return text(td) === '' && !td.querySelector('a, img, input:not([type="hidden"]), select, textarea, button, span.badge, span[class*="fa-"]');
+	}
+
+	var ACTIONLINKS = 'a .fa-pencil-alt, a .fa-pen, a .fa-edit, a .fa-trash, a .fa-trash-alt, a .fa-unlink, a .fa-clone, a .fa-sync, ' +
+		'a.editfielda, a img[src*="edit"], a img[src*="delete"], a[href*="action=delete"], a[href*="action=deletecontact"]';
+
+	/* Only pictos to edit, delete, unlink...: the buttons go to the bottom of the card */
+	function isActionsCell(td) {
+		return text(td) === '' && (td.classList.contains('actionbuttons') || !!td.querySelector(ACTIONLINKS));
+	}
+
+	/* A filter is in use when its value is not an empty one: '', -1, 0, or an option without text (-5 for the
+	   status of the orders list) */
+	function filterSet(el) {
+		if (el.type === 'checkbox') {
+			return el.checked;
+		}
+		if (el.tagName === 'SELECT') {
+			if (el.multiple) {
+				return el.selectedOptions.length > 0;
+			}
+			var opt = el.options[el.selectedIndex];
+			if (!opt || (opt.text || '').replace(/\s+/g, ' ').trim() === '') {
+				return false;
+			}
+		}
+		var v = el.value;
+		return v !== '' && v !== '-1' && v !== '0';
+	}
+
+	function markWrapper(table) {
+		var wrapper = table.parentElement;
+		if (wrapper && /div-table-responsive/.test(wrapper.className)) {
+			wrapper.classList.add('rm-cardswrap');
+		}
+	}
+
+	/* Filter row of a table in cards: behind a « Filtres » button, shown at once when a filter is in use */
+	function foldFilterRow(table, row) {
+		if (!small()) {
+			return;	// The button would do nothing on a computer
+		}
+		var wrapper = table.closest('.div-table-responsive, .div-table-responsive-no-min') || table;
+		if (!wrapper.parentNode) {
+			return;
+		}
+		var active = Array.prototype.some.call(row.querySelectorAll('input[type="text"], input:not([type]), select'), filterSet);
+		var link = document.createElement('a');
+		link.href = '#';
+		link.className = 'rm-cardsfilter button smallpaddingimp';
+		link.textContent = active ? T.filtershide : T.filters;
+		if (active) {
+			table.classList.add('rm-cards-showfilters');
+		}
+		link.addEventListener('click', function (e) {
+			e.preventDefault();
+			var shown = table.classList.toggle('rm-cards-showfilters');
+			link.textContent = shown ? T.filtershide : T.filters;
+		});
+		wrapper.parentNode.insertBefore(link, wrapper);
+	}
+
+	/* Default head of a card: a link to an object (a user, author or owner, never leads the card) */
+	function defaultMain(td) {
+		var link = td.querySelector('a[href*="card.php"]:not([href*="/user/"])');
+		return !!(link && text(link) !== '');
+	}
+
+	/*
+	 * A table shown as one card per row (contacts, files, events, tables of the tabs): label of each cell from the
+	 * column titles (data-rm-label), head of the card rm-main, long texts rm-wide, pictos rm-actions (bottom of the card),
+	 * empty cells rm-empty, filter row rm-filterrow behind a button. opts.main(td, column): the head of the card.
+	 */
+	function cards(table, opts) {
+		opts = opts || {};
+		// Blocks with a layout of their own (latest events, attached files of the card) are left as they are
+		if (!table || table.classList.contains('rm-cards') || table.classList.contains('rm-events') || table.classList.contains('rm-formdoc')) {
+			return;
+		}
+		var rows = Array.prototype.filter.call(table.rows, function (tr) {
+			return tr.closest('table') === table;	// not the rows of a table nested in a cell
+		});
+		var head = null;
+		rows.some(function (tr) {
+			if (tr.classList.contains('liste_titre') && !tr.classList.contains('liste_titre_filter')) {
+				head = tr;
+				return true;
+			}
+			return false;
+		});
+		var labels = headLabels(head);
+		var main = opts.main || defaultMain;
+		table.classList.add('rm-cards');
+		markWrapper(table);
+		rows.forEach(function (tr) {
+			if (tr === head) {
+				return;
+			}
+			var cols = columnsOf(tr);
+			if (tr.classList.contains('liste_titre_filter')) {
+				tr.classList.add('rm-filterrow');
+				Array.prototype.forEach.call(tr.cells, function (td, i) {
+					if (td.querySelector('.button_search, button[name^="button_search"], .button_removefilter, button[name^="button_removefilter"]')) {
+						td.classList.add('rm-searchcell');
+						return;
+					}
+					if (!hasField(td)) {
+						td.classList.add('rm-empty');
+						return;
+					}
+					if (td.querySelectorAll('input[type="text"], input:not([type]), select').length > 1) {
+						td.classList.add('rm-wide');	// date from / to...
+					}
+					if (labels[cols[i]]) {
+						td.setAttribute('data-rm-label', labels[cols[i]]);
+					}
+				});
+				foldFilterRow(table, tr);
+				return;
+			}
+			if (tr.classList.contains('liste_titre')) {
+				return;
+			}
+			var single = tr.cells.length === 1;
+			var mainset = false;
+			Array.prototype.forEach.call(tr.cells, function (td, i) {
+				if (single || td.colSpan > 2) {
+					td.classList.add('rm-wide');	// « Aucun », « Pas de fichier », a total label...
+					return;
+				}
+				if (text(td) === '' && td.querySelector('input.checkforselect')) {
+					td.classList.add('rm-empty');	// Mass actions are not used on the terminal
+					return;
+				}
+				if (isActionsCell(td)) {
+					td.classList.add('rm-actions');
+					return;
+				}
+				if (isEmptyCell(td)) {
+					td.classList.add('rm-empty');
+					return;
+				}
+				if (!mainset && main(td, cols[i])) {
+					td.classList.add('rm-main');
+					mainset = true;
+					return;
+				}
+				if (labels[cols[i]]) {
+					td.setAttribute('data-rm-label', labels[cols[i]]);
+				}
+				if (text(td).length > 28) {
+					td.classList.add('rm-wide');
+				}
+			});
+			// No link to an object (files, price history, totals): the first filled cell heads the card
+			if (!mainset && !single) {
+				Array.prototype.some.call(tr.cells, function (td) {
+					if (!td.classList.contains('rm-empty') && !td.classList.contains('rm-actions')) {
+						td.classList.add('rm-main');
+						td.classList.remove('rm-wide');
+						td.removeAttribute('data-rm-label');
+						return true;
+					}
+					return false;
+				});
+			}
+		});
+	}
+
+	/* ----- Fiche : formulaires de ligne ----- */
+
+	// Field of the add / edit line form => class of the column title that names it
+	var FIELDCOLS = {
+		tva_tx: 'linecolvat',
+		price_ht: 'linecoluht',
+		multicurrency_subprice: 'linecoluht_currency',
+		price_ht_devise: 'linecoluht_currency',
+		price_ttc: 'linecoluttc',
+		multicurrency_price_ttc: 'linecoluttc_currency',
+		qty: 'linecolqty',
+		units: 'linecoluseunit',
+		remise_percent: 'linecoldiscount',
+		fournprice_predef: 'linecolmargin1',
+		fournprice: 'linecolmargin1',
+		buying_price: 'linecolmargin1'
+	};
+
+	function fieldOf(td) {
+		return td.querySelector('input[name]:not([type="hidden"]):not([type="radio"]):not([type="submit"]):not([type="checkbox"]), select[name]');
+	}
+
+	/* Line being edited: objectline_edit.tpl.php (24.0.3) gives no linecol* class to the VAT, price, quantity and unit
+	   cells, unlike the view and add templates (fixed upstream, Dolibarr PR #43477). Add it from the field inside. */
+	function fixEditRow() {
+		var save = document.querySelector('#tablelines input[name="save"]');
+		var tr = save ? save.closest('tr') : null;
+		if (!tr) {
+			return;
+		}
+		Array.prototype.forEach.call(tr.cells, function (td) {
+			if (/\blinecol/.test(td.className)) {
+				return;
+			}
+			var field = fieldOf(td);
+			var cl = field ? FIELDCOLS[field.getAttribute('name')] : null;
+			if (cl && cl !== 'linecolmargin1') {
+				td.classList.add(cl);
+			}
+		});
+	}
+
+	/* Cells of the add / edit forms still without a label (buying price, discount...): found by their field */
+	function labelFormCells() {
+		var table = document.getElementById('tablelines');
+		var head = table ? table.querySelector('tr.liste_titre') : null;
+		if (!head) {
+			return;
+		}
+		var labels = {};
+		Array.prototype.forEach.call(head.cells, function (cell) {
+			var label = titleText(cell);
+			Array.prototype.forEach.call(cell.classList, function (cl) {
+				if (/^linecol/.test(cl) && label !== '') {
+					labels[cl] = label;
+				}
+			});
+		});
+		Array.prototype.forEach.call(table.querySelectorAll('tr.rm-createrow, tr.rm-editrow'), function (tr) {
+			Array.prototype.forEach.call(tr.cells, function (td) {
+				if (td.hasAttribute('data-rm-label') || td.classList.contains('linecoldescription')) {
+					return;
+				}
+				var field = fieldOf(td);
+				var cl = field ? FIELDCOLS[field.getAttribute('name')] : null;
+				if (cl && labels[cl]) {
+					td.setAttribute('data-rm-label', labels[cl]);
+				}
+			});
+		});
+	}
+
+	/* Free line: its description is needed, so unfold it when a line type is chosen */
+	function bindFreeLineDescription() {
+		var row = document.querySelector('#tablelines tr.rm-createrow');
+		if (!window.jQuery || !row) {
+			return;
+		}
+		window.jQuery('#select_type').on('change', function () {
+			var value = String(window.jQuery(this).val() || '');
+			if (!small() || value === '' || value === '-1') {
+				return;
+			}
+			var link = row.querySelector('a.rm-desctoggle');
+			if (link && row.querySelector('td.linecoldescription .rm-deschidden')) {
+				link.click();
+			}
+		});
+	}
+
+	/* ----- Fiche : fichiers joints, derniers événements ----- */
+
+	/* « Fichiers joints » block (FormFile::showdocuments): each file on its own small card, name first */
+	function markFormdoc() {
+		Array.prototype.forEach.call(document.querySelectorAll('table.formdoc'), function (table) {
+			table.classList.add('rm-formdoc');
+			markWrapper(table);
+			Array.prototype.forEach.call(table.rows, function (tr) {
+				if (tr.closest('table') !== table || tr.classList.contains('liste_titre')) {
+					return;
+				}
+				if (!tr.querySelector('a.documentdownload, a.documentpreview')) {
+					return;
+				}
+				tr.classList.add('rm-docrow');
+				var last = tr.cells.length - 1;
+				Array.prototype.forEach.call(tr.cells, function (td, i) {
+					if (i === 0) {
+						td.classList.add('rm-main');
+					} else if (isEmptyCell(td)) {
+						td.classList.add('rm-empty');
+					} else if (td.querySelector('input[type="text"]')) {
+						td.classList.add('rm-wide');	// Public share link
+					} else if (i === last || isActionsCell(td)) {
+						td.classList.add('rm-actions');
+					}
+				});
+			});
+		});
+	}
+
+	/* « Derniers événements » block (FormActions::showactions: Ref, Date, By, type, Title, status) */
+	function cardEvents() {
+		Array.prototype.forEach.call(document.querySelectorAll('.div-table-responsive-no-min > table.noborder'), function (table) {
+			if (table.classList.contains('rm-cards') || table.querySelector('tr.liste_titre_filter')) {
+				return;
+			}
+			if (table.querySelector('tr.oddeven > td:first-child a[href*="/comm/action/card.php"]')) {
+				table.classList.add('rm-events');
+				markWrapper(table);
+			}
+		});
+	}
+
+	/* ----- Onglets ----- */
+
+	/* Contacts (core/tpl/contacts.tpl.php): add forms in a div table under a title row, then the list of contacts */
+	function contactTab() {
+		var box = document.querySelector('.tableforcontact');
+		if (box) {
+			markWrapper(box);
+			var head = box.querySelector(':scope > .tagtr.liste_titre');
+			var labels = [];
+			if (head) {
+				head.classList.add('rm-contacthead');
+				Array.prototype.forEach.call(head.querySelectorAll(':scope > .tagtd'), function (cell, i) {
+					labels[i] = titleText(cell);
+				});
+			}
+			Array.prototype.forEach.call(box.querySelectorAll(':scope > .tagtr:not(.liste_titre)'), function (row) {
+				row.classList.add('rm-contactadd');
+				Array.prototype.forEach.call(row.querySelectorAll(':scope > .tagtd'), function (cell, i) {
+					if (isEmptyCell(cell)) {
+						cell.classList.add('rm-empty');
+					} else if (cell.querySelector('input[type="submit"], button')) {
+						cell.classList.add('rm-submit');
+					} else if (labels[i]) {
+						cell.setAttribute('data-rm-label', labels[i]);
+					}
+				});
+			});
+		}
+		Array.prototype.forEach.call(document.querySelectorAll('#searchFormList table.liste, table.tagtable.liste'), function (table) {
+			cards(table);
+		});
+	}
+
+	/* Attached files (FormFile::list_of_documents, a table the core also names #tablelines) and linked files */
+	function documentTab() {
+		Array.prototype.forEach.call(document.querySelectorAll('div.fiche table.liste, table#tablelines.liste'), function (table) {
+			cards(table);
+		});
+	}
+
+	/* Events, history, messages: lists of events in cards, filters behind a button; filter bar of the timeline */
+	function eventsTab() {
+		Array.prototype.forEach.call(document.querySelectorAll('table.liste, .div-table-responsive-no-min > table.noborder'), function (table) {
+			if (table.querySelector('tr.liste_titre') && table.querySelector('tr.oddeven')) {
+				cards(table);
+			}
+		});
+		Array.prototype.forEach.call(document.querySelectorAll('form.listactionsfilter table'), function (table) {
+			if (!table.classList.contains('rm-cards') && table.rows.length === 1) {
+				table.classList.add('rm-filterbar');
+			}
+		});
+	}
+
+	/* Notes (core/tpl/notes.tpl.php): label above the note, the note and its editor on the whole width */
+	function notesTab() {
+		Array.prototype.forEach.call(document.querySelectorAll('.tagtable.tableforfield'), function (table) {
+			if (table.querySelector('.tagtdnote')) {
+				table.classList.add('rm-notes');
+			}
+		});
+	}
+
+	function sharedBlocks() {
+		var file = pageFile();
+		if (PAGE.type === 'card') {
+			markFormdoc();
+			cardEvents();
+		} else if (PAGE.type === 'tab') {
+			if (file === 'contact') {
+				contactTab();
+			} else if (file === 'document') {
+				documentTab();
+			} else if (file === 'note') {
+				notesTab();
+			} else if (file === 'info' || file === 'agenda' || file === 'messaging') {
+				eventsTab();
+			}
+		}
+	}
+
 	/* ---------- Listes ---------- */
+
+	/* Shared layer: total row labelled like the cards (Total, then each amount under its column title) */
+	function labelListTotal(table) {
+		var labels = headLabels(table.querySelector('tr.liste_titre:not(.liste_titre_filter)'));
+		Array.prototype.forEach.call(table.querySelectorAll('tr.liste_total'), function (tr) {
+			var cols = columnsOf(tr);
+			Array.prototype.forEach.call(tr.cells, function (td, i) {
+				if (i === 0) {
+					td.classList.add('rm-main');
+				} else if (text(td) === '') {
+					td.classList.add('rm-empty');
+				} else if (labels[cols[i]]) {
+					td.setAttribute('data-rm-label', labels[cols[i]]);
+				}
+			});
+		});
+	}
 
 	function labelList(mainlink) {
 		var table = document.querySelector('table.liste');
@@ -378,25 +847,42 @@
 				}
 			});
 		});
+		var shared = sharedOn();
+		if (shared) {
+			labelListTotal(table);
+		}
 		if (!filter || document.querySelector('a.rm-filtertoggle') || !small()) {
 			return;	// The button only makes sense when the filters are folded (under 600 px)
 		}
-		var active = Array.prototype.some.call(filter.querySelectorAll('input[type="text"], select'), function (el) {
-			return el.value !== '' && el.value !== '-1' && el.value !== '0';
-		});
+		// Shared layer: the extra filters above the list (categories, sales representative, product...) follow the button
+		var more = shared ? document.querySelector('div.liste_titre_bydiv') : null;
+		var fields = Array.prototype.slice.call(filter.querySelectorAll('input[type="text"], select'));
+		if (more) {
+			fields = fields.concat(Array.prototype.slice.call(more.querySelectorAll('input[type="text"], select, input[type="checkbox"]')));
+		}
 		var link = document.createElement('a');
 		link.href = '#';
 		link.className = 'rm-filtertoggle button smallpaddingimp';
-		link.textContent = active ? T.filtershide : T.filters;
-		if (active) {
-			table.classList.add('rm-showfilters');
-		}
+		var show = function (on) {
+			table.classList.toggle('rm-showfilters', on);
+			if (more) {
+				document.body.classList.toggle('rm-morefilters', on);
+			}
+			link.textContent = on ? T.filtershide : T.filters;
+		};
+		show(fields.some(filterSet));
 		link.addEventListener('click', function (e) {
 			e.preventDefault();
-			var shown = table.classList.toggle('rm-showfilters');
-			link.textContent = shown ? T.filtershide : T.filters;
+			show(!table.classList.contains('rm-showfilters'));
 		});
 		var wrapper = table.closest('.div-table-responsive') || table;
+		if (more) {
+			document.body.classList.add('rm-bydiv');
+			if (more.compareDocumentPosition(wrapper) & Node.DOCUMENT_POSITION_FOLLOWING) {
+				more.parentNode.insertBefore(link, more);	// The extra filters come first: the button above them
+				return;
+			}
+		}
 		wrapper.parentNode.insertBefore(link, wrapper);
 	}
 
@@ -410,10 +896,21 @@
 			return;
 		}
 		markBody(PAGE);
+		var shared = sharedOn();
+		if (shared) {
+			body.classList.add('rm-shared');
+		}
 		bindFullscreenDialogs();
 		if (PAGE.doc && PAGE.type === 'card') {
 			markCreateRow();
+			if (shared) {
+				fixEditRow();
+			}
 			labelReceptionLines();
+			if (shared) {
+				labelFormCells();
+				bindFreeLineDescription();
+			}
 			// Supplier price search (#search_idprodfournprice): receptions, supplier orders and invoices
 			if (PAGE.key === 'reception' || PAGE.key === 'supplierorder' || PAGE.key === 'supplierinvoice') {
 				bindScanHelpers();
@@ -426,18 +923,31 @@
 		} else if (PAGE.type === 'list') {
 			labelList(PAGE.link);
 		}
+		if (shared) {
+			sharedBlocks();
+		}
 	}
 
-	// For the scripts of each object (js/rm-<objet>.js, loaded after this one)
-	window.PichinovMobile = {
-		small: small,
-		text: text,
-		titleText: titleText,
-		page: function () { return PAGE; },
-		labelLines: labelReceptionLines,
-		labelList: labelList,
-		markCreateRow: markCreateRow
-	};
+	// For the scripts of each object (js/rm-<objet>.js, loaded after this one). An object that uses the shared layer
+	// sets window.PichinovMobile.shared = true when its script loads (before the page is ready).
+	API.shared = false;
+	API.small = small;
+	API.text = text;
+	API.titleText = titleText;
+	API.firstText = firstText;
+	API.page = function () { return PAGE; };
+	API.isShared = function () { return document.body.classList.contains('rm-shared'); };
+	API.labelLines = labelReceptionLines;
+	API.labelList = labelList;
+	API.markCreateRow = markCreateRow;
+	API.columnsOf = columnsOf;
+	API.headLabels = headLabels;
+	API.hasField = hasField;
+	API.isEmptyCell = isEmptyCell;
+	API.isActionsCell = isActionsCell;
+	API.filterSet = filterSet;
+	API.cards = cards;
+	window.PichinovMobile = API;
 
 	if (document.readyState === 'loading') {
 		document.addEventListener('DOMContentLoaded', init);
