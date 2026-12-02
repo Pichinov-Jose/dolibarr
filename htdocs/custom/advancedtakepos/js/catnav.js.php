@@ -98,7 +98,8 @@ $home = dol_escape_js($langs->transnoentitiesnoconv('AdvTakeposCrumbHome'));
 	// la recherche) est toujours celle demandee. Une reponse lente arrivait apres la suivante et la recouvrait.
 	jQuery.ajaxPrefilter(function (opts, orig, xhr) {
 		var u = String(opts.url || '');
-		if (u.indexOf('/takepos/ajax/ajax.php') < 0 || (u.indexOf('action=getProducts') < 0 && u.indexOf('action=search') < 0)) { return; }
+		// (ajax/products.php : produits d'une categorie tries, js/prodsort.js.php)
+		if ((u.indexOf('/takepos/ajax/ajax.php') < 0 && u.indexOf('/advancedtakepos/ajax/products.php') < 0) || (u.indexOf('action=getProducts') < 0 && u.indexOf('action=search') < 0)) { return; }
 		if (window.__advtpZoneXhr && window.__advtpZoneXhr.readyState !== 4) { window.__advtpZoneXhr.abort(); }
 		window.__advtpZoneXhr = xhr;
 	});

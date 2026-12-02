@@ -18,9 +18,16 @@
 /**
  * \file    ajax/linedesc.php
  * \ingroup advancedtakepos
- * \brief   Renvoie la description d'une ligne du panier courant, pour pre-remplir la fenetre Description.
- *          L'enregistrement passe par l'action native takepos/invoice.php?action=addnote.
+ * \brief   Description d'une ligne du panier courant : lecture (pre-remplissage de la fenetre Description),
+ *          what=token (jeton CSRF frais, juste avant l'enregistrement) et action=save (POST) qui garde la mise en
+ *          forme HTML (filtre restricthtml). L'action native addnote de TakePOS lit la description avec le filtre
+ *          'alpha', qui retire tout le HTML : l'editeur n'aurait servi a rien.
  */
+
+// Lecture : pas de rotation du jeton CSRF (le jeton renvoye par action=token reste valable pour l'enregistrement).
+if (empty($_POST) && !defined('NOTOKENRENEWAL')) {
+	define('NOTOKENRENEWAL', '1');
+}
 
 if (!defined('NOREQUIREMENU')) {
 	define('NOREQUIREMENU', '1');
@@ -73,6 +80,13 @@ if (empty($user->id) || (!$user->hasRight('takepos', 'run') && empty($user->admi
 	exit;
 }
 
+$action = GETPOST('action', 'aZ09');
+// Jeton frais : parametre « what » et non « action » (un GET avec action sans jeton est refuse par main.inc.php).
+if (GETPOST('what', 'aZ09') == 'token') {
+	echo json_encode(array('ok' => true, 'token' => newToken()));
+	exit;
+}
+
 $place = GETPOST('place', 'alpha');
 $idline = GETPOSTINT('idline');
 $term = isset($_SESSION['takeposterminal']) ? $_SESSION['takeposterminal'] : '';
@@ -86,6 +100,27 @@ if ($place === '' || $term === '' || $idline <= 0) {
 $invoice = new Facture($db);
 if ($invoice->fetch(0, '(PROV-POS'.$term.'-'.$place.')') <= 0 || (int) $invoice->statut != Facture::STATUS_DRAFT) {
 	$out['error'] = 'No draft sale';
+	echo json_encode($out);
+	exit;
+}
+if ($action == 'save') {
+	// Meme mise a jour que l'action native addnote, mais la description garde son HTML (filtre restricthtml).
+	if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
+		$out['error'] = 'POST required';
+		echo json_encode($out);
+		exit;
+	}
+	$desc = GETPOST('desc', 'restricthtml');
+	foreach ($invoice->lines as $line) {
+		if ((int) $line->id == $idline) {
+			$r = $invoice->updateline($line->id, $desc, $line->subprice, $line->qty, $line->remise_percent, $line->date_start, $line->date_end, $line->tva_tx, $line->localtax1_tx, $line->localtax2_tx, 'HT', $line->info_bits, $line->product_type, $line->fk_parent_line, 0, $line->fk_fournprice, $line->pa_ht, $line->label, $line->special_code, $line->array_options, $line->situation_percent, $line->fk_unit);
+			$out['ok'] = ($r > 0);
+			$out['error'] = $r > 0 ? '' : ($invoice->error ? $invoice->error : 'Update failed');
+			echo json_encode($out);
+			exit;
+		}
+	}
+	$out['error'] = 'Line not found';
 	echo json_encode($out);
 	exit;
 }

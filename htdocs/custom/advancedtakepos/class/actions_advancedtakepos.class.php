@@ -49,6 +49,15 @@ class ActionsAdvancedTakepos
 	/** @var array<int,int> Cache niveau de prix par tiers (evite un fetch par ligne) */
 	private static $levelcache = array();
 
+	/** @var bool|null Promotions datees disponibles (option + module Promotions + attributs de ligne) */
+	private static $promoenabled = null;
+
+	/** @var array<string,array{ht:float,ttc:float}|null> Prix normal du client par niveau et produit (promotions) */
+	private static $promobasecache = array();
+
+	/** @var array<int,Societe|null> Clients charges pour le calcul des promotions */
+	private static $promosoccache = array();
+
 	/** Nombre de produits au-dela duquel un mot de la recherche etendue reste en sous-requete */
 	const EXTENDED_SEARCH_MAX_IDS = 5000;
 
@@ -58,6 +67,15 @@ class ActionsAdvancedTakepos
 	/** @var string Code cherche quand il a trouve des produits par un code secondaire */
 	private $altBarcodeTerm = '';
 
+	/** Types de liens productfamily dont le parent est une fiche famille (ADVANCEDTAKEPOS_FAMILY_EXPAND) */
+	const FAMILY_LINK_TYPES = "'kezia','parent'";
+
+	/** @var string Condition sur p.rowid des declinaisons proposees a la place des familles masquees ('' si aucune) */
+	private $familyChildIn = '';
+
+	/** @var string Texte cherche quand des declinaisons remplacent une famille (jamais d'ajout direct au panier) */
+	private $familyTerm = '';
+
 	/**
 	 * @param DoliDB $db Database handler
 	 */
@@ -65,6 +83,102 @@ class ActionsAdvancedTakepos
 	{
 		$this->db = $db;
 		$this->overrideTerminalSettings();
+		$this->ensureDrawerFence();
+	}
+
+	/**
+	 * Caisse de l'ecran TakePOS en cours, dans le meme ordre que takepos/index.php : caisse demandee, sinon celle de
+	 * la session, sinon le cookie (le hook est instancie avant que index.php ne range la caisse en session).
+	 *
+	 * @return int Numero de caisse, 0 si inconnu
+	 */
+	private function currentTerminal()
+	{
+		$term = GETPOSTINT('setterminal');
+		if ($term <= 0 && !empty($_SESSION['takeposterminal'])) {
+			$term = (int) $_SESSION['takeposterminal'];
+		}
+		if ($term <= 0 && !empty($_COOKIE['takeposterminal'])) {
+			$term = (int) $_COOKIE['takeposterminal'];
+		}
+		return $term;
+	}
+
+	/**
+	 * Caisses qui partagent le tiroir de la caisse $term (ADVANCEDTAKEPOS_DRAWER_GROUP, ex. "1,2"), dans l'ordre du
+	 * reglage : la premiere est la caisse principale, qui porte l'ecart du tiroir a la cloture.
+	 *
+	 * @param  string|int $term Numero de caisse
+	 * @return string[]         Caisses du tiroir, vide si la caisse n'est dans aucun tiroir commun
+	 */
+	public static function drawerGroup($term)
+	{
+		$group = array_values(array_unique(array_filter(array_map('trim', explode(',', getDolGlobalString('ADVANCEDTAKEPOS_DRAWER_GROUP'))), 'strlen')));
+		return (count($group) > 1 && in_array((string) $term, $group, true)) ? $group : array();
+	}
+
+	/**
+	 * Tiroir commun (ADVANCEDTAKEPOS_DRAWER_GROUP) : la premiere caisse du tiroir lancee dans la journee ouvre le tiroir
+	 * (popup d'ouverture du coeur, fond de caisse). Quand une autre caisse du tiroir est lancee ensuite, elle recoit ici
+	 * sa propre ouverture du jour, a 0 et sur la meme periode, AVANT le controle d'ouverture de takepos/index.php : elle
+	 * n'affiche donc pas la popup. Chaque caisse garde ainsi sa cloture legale (totaux et cumuls par caisse).
+	 *
+	 * @return void
+	 */
+	private function ensureDrawerFence()
+	{
+		global $conf, $user;
+
+		$script = isset($_SERVER['PHP_SELF']) ? $_SERVER['PHP_SELF'] : '';
+		if (!preg_match('/\/takepos\/index\.php$/', $script) || !getDolGlobalString('TAKEPOS_CONTROL_CASH_OPENING')) {
+			return;
+		}
+		if (empty($user->id) || !$user->hasRight('takepos', 'run')) {
+			return;
+		}
+		$term = $this->currentTerminal();
+		$group = self::drawerGroup($term);
+		if ($term <= 0 || empty($group)) {
+			return;
+		}
+		$in = "'".implode("','", array_map(array($this->db, 'escape'), $group))."'";
+		$sql = "SELECT rowid, posnumber, status, day_close, month_close, year_close, hour_close, min_close, sec_close";
+		$sql .= " FROM ".MAIN_DB_PREFIX."pos_cash_fence";
+		$sql .= " WHERE entity = ".((int) $conf->entity)." AND posmodule = 'takepos' AND posnumber IN (".$in.")";
+		$sql .= " AND date_creation > '".$this->db->idate(dol_get_first_hour(dol_now()))."'";
+		$sql .= " ORDER BY rowid";
+		$resql = $this->db->query($sql);
+		if (!$resql) {
+			return;
+		}
+		$open = null;
+		while ($obj = $this->db->fetch_object($resql)) {
+			if ((string) $obj->posnumber === (string) $term) {
+				return; // Cette caisse a deja une ouverture aujourd'hui (ouverte ou cloturee) : comportement du coeur.
+			}
+			if ((int) $obj->status == 0 && $open === null) {
+				$open = $obj;
+			}
+		}
+		if ($open === null) {
+			return; // Tiroir pas encore ouvert (ou deja cloture) : popup d'ouverture du coeur.
+		}
+		require_once DOL_DOCUMENT_ROOT.'/compta/cashcontrol/class/cashcontrol.class.php';
+		$cc = new CashControl($this->db);
+		$cc->opening = 0;
+		$cc->posmodule = 'takepos';
+		$cc->posnumber = (string) $term;
+		foreach (array('day_close', 'month_close', 'year_close', 'hour_close', 'min_close', 'sec_close') as $f) {
+			$cc->$f = $open->$f;
+		}
+		$this->db->begin();
+		if ($cc->create($user) > 0) {
+			$this->db->commit();
+			dol_syslog('advancedtakepos: tiroir commun, ouverture a 0 de la caisse '.$term.' (tiroir ouvert par l\'ouverture '.$open->rowid.')');
+		} else {
+			$this->db->rollback();
+			dol_syslog('advancedtakepos: tiroir commun, echec de l\'ouverture de la caisse '.$term.' : '.$cc->error, LOG_ERR);
+		}
 	}
 
 	/**
@@ -96,14 +210,7 @@ class ActionsAdvancedTakepos
 		if (!preg_match('/\/takepos\/index\.php$/', $script)) {
 			return;
 		}
-		// Meme ordre que takepos/index.php : terminal demande, sinon celui de la session, sinon le cookie.
-		$term = GETPOSTINT('setterminal');
-		if ($term <= 0 && !empty($_SESSION['takeposterminal'])) {
-			$term = (int) $_SESSION['takeposterminal'];
-		}
-		if ($term <= 0 && !empty($_COOKIE['takeposterminal'])) {
-			$term = (int) $_COOKIE['takeposterminal'];
-		}
+		$term = $this->currentTerminal();
 		$root = $term > 0 ? getDolGlobalInt('ADVANCEDTAKEPOS_ROOT_CATEGORY_ID'.$term) : 0;
 		if ($root > 0) {
 			$conf->global->TAKEPOS_ROOT_CATEGORY_ID = $root;
@@ -241,6 +348,335 @@ class ActionsAdvancedTakepos
 
 		$this->results = $line;
 		return 0;
+	}
+
+	/**
+	 * Promotions datees (module Promotions) disponibles : option du module, module Promotions actif avec son calcul de
+	 * caisse et les attributs de ligne promotions_ref / promotions_rate. Le module Promotions calcule seulement ; c'est
+	 * ce module-ci qui compose la ligne (compositeur unique, conception Promotions § 5).
+	 *
+	 * @return bool
+	 */
+	private function promotionsEnabled()
+	{
+		if (self::$promoenabled === null) {
+			self::$promoenabled = false;
+			if (getDolGlobalInt('ADVANCEDTAKEPOS_PROMOTIONS') == 1 && isModEnabled('promotions')) {
+				if (!class_exists('PromotionResolver')) {
+					dol_include_once('/promotions/class/promotionresolver.class.php');
+				}
+				self::$promoenabled = class_exists('PromotionResolver') && method_exists('PromotionResolver', 'forPos') && method_exists('PromotionResolver', 'forTiles')
+					&& $this->columnExists(MAIN_DB_PREFIX.'facturedet_extrafields', 'promotions_ref')
+					&& $this->columnExists(MAIN_DB_PREFIX.'facturedet_extrafields', 'promotions_rate');
+			}
+		}
+		return self::$promoenabled;
+	}
+
+	/**
+	 * Taux de remise qui mene de $base a $cible : deux decimales quand elles retombent au centime, quatre sinon
+	 * (meme regle que l'ajout de ligne et que le bouton de tarif initial du popup).
+	 *
+	 * @param  float $base  Prix de depart
+	 * @param  float $cible Prix vise
+	 * @return float        Taux en %
+	 */
+	private static function rateBetween($base, $cible)
+	{
+		$base = (float) $base;
+		if ($base <= 0) {
+			return 0.0;
+		}
+		$r = (1 - (float) $cible / $base) * 100;
+		$r2 = round($r, 2);
+		return (abs($base * (1 - $r2 / 100) - (float) $cible) < 0.005) ? $r2 : round($r, 4);
+	}
+
+	/**
+	 * Prix normal du client pour un produit, base des promotions : prix de son niveau, repli sur le niveau 1 quand le
+	 * niveau est vide (repli d'advancedmultiprix), sinon prix de la fiche. Lecture directe de product_price, en cache.
+	 *
+	 * @param  int $fk_product Produit
+	 * @param  int $level      Niveau de prix du client
+	 * @return array{ht:float,ttc:float}|null
+	 */
+	private function promoBasePrice($fk_product, $level)
+	{
+		$fk_product = (int) $fk_product;
+		$level = (int) $level;
+		$key = $level.'-'.$fk_product;
+		if (array_key_exists($key, self::$promobasecache)) {
+			return self::$promobasecache[$key];
+		}
+		$out = null;
+		$levels = array();
+		if (getDolGlobalString('PRODUIT_MULTIPRICES') && $level > 0) {
+			$levels[] = $level;
+			if ($level > 1) {
+				$levels[] = 1;
+			}
+		}
+		foreach ($levels as $lv) {
+			$sql = "SELECT price, price_ttc FROM ".MAIN_DB_PREFIX."product_price";
+			$sql .= " WHERE fk_product = ".$fk_product." AND price_level = ".((int) $lv);
+			$sql .= " AND entity IN (".getEntity('productprice').")";
+			$sql .= " ORDER BY date_price DESC, rowid DESC LIMIT 1";
+			$res = $this->db->query($sql);
+			if ($res && ($o = $this->db->fetch_object($res)) && ((float) $o->price_ttc > 0 || (float) $o->price > 0)) {
+				$out = array('ht' => (float) $o->price, 'ttc' => (float) $o->price_ttc);
+				break;
+			}
+		}
+		if ($out === null) {
+			$res = $this->db->query("SELECT price, price_ttc FROM ".MAIN_DB_PREFIX."product WHERE rowid = ".$fk_product);
+			if ($res && ($o = $this->db->fetch_object($res)) && ((float) $o->price_ttc > 0 || (float) $o->price > 0)) {
+				$out = array('ht' => (float) $o->price, 'ttc' => (float) $o->price_ttc);
+			}
+		}
+		self::$promobasecache[$key] = $out;
+		return $out;
+	}
+
+	/**
+	 * Client charge une fois par requete pour le calcul des promotions.
+	 *
+	 * @param  int          $socid Tiers
+	 * @return Societe|null
+	 */
+	private function promoCustomer($socid)
+	{
+		$socid = (int) $socid;
+		if ($socid <= 0) {
+			return null;
+		}
+		if (!array_key_exists($socid, self::$promosoccache)) {
+			require_once DOL_DOCUMENT_ROOT.'/societe/class/societe.class.php';
+			$soc = new Societe($this->db);
+			self::$promosoccache[$socid] = ($soc->fetch($socid) > 0) ? $soc : null;
+		}
+		return self::$promosoccache[$socid];
+	}
+
+	/**
+	 * Ligne telle que l'ajout en caisse la poserait maintenant pour ce produit et ce client : prix du coeur
+	 * (Product::getSellPrice, comme l'action addline de takepos/invoice.php), puis crochets completeTakePosAddLine des
+	 * modules actifs (prix de reference, advancedmultiprix : repli de niveau, plancher, remise du client). Meme calcul
+	 * que ajax/resetline.php. Les promotions datees n'y entrent pas : elles sont posees ensuite par requalifyPromotions(),
+	 * par Facture::updateline, et jamais par le crochet d'ajout ou deux modules qui rendent une ligne la corrompraient.
+	 *
+	 * @param  Facture      $invoice    Vente
+	 * @param  int          $fk_product Produit
+	 * @param  Societe|null $customer   Client de la vente
+	 * @return array<string,mixed>|null Ligne (description, price, price_ttc, remise_percent, tva_tx..., price_base_type)
+	 */
+	private function addStateLine(&$invoice, $fk_product, $customer)
+	{
+		global $mysoc, $hookmanager;
+		if (!is_object($customer)) {
+			return null;
+		}
+		require_once DOL_DOCUMENT_ROOT.'/product/class/product.class.php';
+		$prod = new Product($this->db);
+		if ($prod->fetch((int) $fk_product) <= 0) {
+			return null;
+		}
+		$datap = $prod->getSellPrice($mysoc, $customer, 0);
+		$tva_tx = $datap['tva_tx'];
+		$tva_npr = (int) $datap['tva_npr'];
+		$line = array(
+			'description' => $prod->description,
+			'price' => $datap['pu_ht'],
+			'tva_tx' => $tva_tx,
+			'localtax1_tx' => get_localtax($tva_tx, 1, $customer, $mysoc, $tva_npr),
+			'localtax2_tx' => get_localtax($tva_tx, 2, $customer, $mysoc, $tva_npr),
+			'remise_percent' => $customer->remise_percent,
+			'price_ttc' => $datap['pu_ttc'],
+			'array_options' => array(),
+		);
+		if (is_object($hookmanager)) {
+			$parameters = array('prod' => $prod, 'line' => $line);
+			$act = 'addline';
+			$reshook = $hookmanager->executeHooks('completeTakePosAddLine', $parameters, $invoice, $act);
+			if ($reshook < 0) {
+				return null;
+			}
+			if (empty($reshook) && !empty($hookmanager->resArray)) {
+				$line = $hookmanager->resArray;
+			}
+			$hookmanager->resArray = array();
+		}
+		// Une ligne corrompue par deux modules (valeurs devenues tableaux) n'est pas une base de calcul.
+		foreach (array('price', 'price_ttc', 'remise_percent') as $f) {
+			if (isset($line[$f]) && is_array($line[$f])) {
+				dol_syslog(__METHOD__.' ligne d ajout incoherente pour le produit '.((int) $fk_product).' (champ '.$f.')', LOG_WARNING);
+				return null;
+			}
+		}
+		$line['price_base_type'] = empty($datap['price_base_type']) ? 'HT' : $datap['price_base_type'];
+		return $line;
+	}
+
+	/**
+	 * Promotions datees sur la vente affichee : requalifie les lignes du brouillon. Appelee par le crochet
+	 * completeTakePosInvoiceHeader, qui suit toutes les actions de takepos/invoice.php (ajout, quantite, client, rescan
+	 * regroupe...) et precede le rendu des lignes et du total : la promotion est donc posee des l'ajout de l'article,
+	 * dans la meme requete, et suit la quantite minimale, le client et le debut ou la fin de la promotion.
+	 *
+	 * Regles :
+	 * - brouillon d'une vente (type standard) seulement, jamais un avoir ni une vente deja encaissee en partie ;
+	 * - une ligne recoit la promotion quand elle est encore dans son etat d'ajout (ni prix ni remise retouches) et que le
+	 *   net promo est strictement plus bas que son net d'ajout (remise du client, plancher, repli compris) : pas de cumul ;
+	 * - presentation : PU de la ligne d'ajout (le PPC chez Argonaute) moins une remise unique ; promotions_ref et
+	 *   promotions_rate (le taux pose) sont ecrits sur la ligne ;
+	 * - une ligne dont la remise ou le PU a ete retouche depuis (remise <> promotions_rate) n'est plus jamais touchee ;
+	 * - promotion terminee, quantite sous le minimum ou remise du client devenue meilleure : la ligne revient a son
+	 *   etat d'ajout ;
+	 * - idempotent : rien n'est ecrit quand la ligne est deja juste.
+	 *
+	 * @param  Facture $object Vente affichee (rechargee quand une ligne change)
+	 * @return int             Nombre de lignes reecrites
+	 */
+	private function requalifyPromotions(&$object)
+	{
+		if (!is_object($object) || !($object instanceof Facture) || empty($object->id) || empty($object->lines)) {
+			return 0;
+		}
+		if ((int) $object->status != Facture::STATUS_DRAFT || (int) $object->type != Facture::TYPE_STANDARD) {
+			return 0;
+		}
+		$soc = $this->promoCustomer($object->socid);
+		$level = !empty($object->socid) ? $this->priceLevelOfSocid($object->socid) : 1;
+		$custremise = is_object($soc) ? (float) $soc->remise_percent : 0.0;
+		$publevel = $this->publicPriceLevel();
+		$resolver = new PromotionResolver($this->db);
+		$now = dol_now();
+		$paid = null;
+		$changed = 0;
+		foreach ($object->lines as $line) {
+			$pid = (int) $line->fk_product;
+			if ($pid <= 0 || (float) $line->qty <= 0 || (float) $line->subprice <= 0) {
+				continue;
+			}
+			$opts = is_array($line->array_options) ? $line->array_options : array();
+			if (!empty($opts['options_sav_dossierdet'])) {
+				continue;	// ligne d'un dossier SAV : son prix est celui du dossier
+			}
+			$ref = isset($opts['options_promotions_ref']) ? trim((string) $opts['options_promotions_ref']) : '';
+			$rate = (isset($opts['options_promotions_rate']) && $opts['options_promotions_rate'] !== '' && $opts['options_promotions_rate'] !== null) ? (float) $opts['options_promotions_rate'] : null;
+			$k = 1 + (float) $line->tva_tx / 100;
+			$unit = (float) $line->subprice * $k;
+			$net = $unit * (1 - (float) $line->remise_percent / 100);
+			$base = $this->promoBasePrice($pid, $level);
+			if ($base === null) {
+				continue;
+			}
+			$basettc = $base['ttc'] > 0 ? $base['ttc'] : $base['ht'] * $k;
+			if ($ref !== '') {
+				// Ligne posee par une promotion puis retouchee a la main (remise, ou PU hors prix du client et PPC) : on n'y touche plus.
+				if ($rate === null || abs((float) $line->remise_percent - $rate) > 0.00005) {
+					continue;
+				}
+				$pub = ($publevel != $level) ? $this->levelPriceTtc($pid, $publevel) : null;
+				if (abs($unit - $basettc) > 0.011 && ($pub === null || abs($unit - (float) $pub) > 0.011)) {
+					continue;
+				}
+			}
+			$promo = $resolver->forPos($pid, $soc, (float) $line->qty, $base['ht'], $basettc, 0, $now);
+			$promottc = ($promo !== null) ? (float) $promo['ttc'] : null;
+			if ($ref === '') {
+				if ($promottc === null || $promottc >= $net - 0.005) {
+					continue;	// rien de plus bas que la ligne actuelle (remise du client comprise)
+				}
+			} elseif ($promottc !== null && (string) $promo['promotion_ref'] === $ref && abs($promottc - $net) < 0.006) {
+				// Meme promotion au meme prix : seule une remise du client devenue meilleure (client change) la fait tomber.
+				if ($custremise <= 0 || $basettc * (1 - $custremise / 100) >= $promottc - 0.005) {
+					continue;
+				}
+			}
+			$add = $this->addStateLine($object, $pid, $soc);
+			if ($add === null) {
+				continue;
+			}
+			$addunit = (float) $add['price_ttc'] > 0 ? (float) $add['price_ttc'] : (float) $add['price'] * $k;
+			$addremise = (float) $add['remise_percent'];
+			$addnet = $addunit * (1 - $addremise / 100);
+			if ($ref === '' && (abs($unit - $addunit) > 0.011 || abs((float) $line->remise_percent - $addremise) > 0.0001)) {
+				continue;	// ligne retouchee a la main depuis l'ajout : la promotion ne la remplace pas
+			}
+			if ($promottc !== null && $addunit > 0 && $promottc < $addnet - 0.005) {
+				$remise = self::rateBetween($addunit, $promottc);
+				$newref = (string) $promo['promotion_ref'];
+				$newrate = $remise;
+			} elseif ($ref !== '') {
+				$remise = $addremise;
+				$newref = '';
+				$newrate = '';
+			} else {
+				continue;
+			}
+			if ($newref === $ref && abs($unit - $addunit) < 0.006 && abs((float) $line->remise_percent - $remise) < 0.00005) {
+				continue;	// deja juste
+			}
+			// Une vente dont l'encaissement a commence ne change plus de montant.
+			if ($paid === null) {
+				$paid = (float) $object->getSommePaiement();
+			}
+			if ($paid != 0) {
+				return $changed;
+			}
+			$opts['options_promotions_ref'] = $newref;
+			$opts['options_promotions_rate'] = $newrate;
+			$pbt = $add['price_base_type'];
+			$pu = ($pbt == 'TTC') ? (float) $add['price_ttc'] : (float) $add['price'];
+			$res = $object->updateline($line->id, $line->desc, $pu, $line->qty, $remise, $line->date_start, $line->date_end, $line->tva_tx, $line->localtax1_tx, $line->localtax2_tx, $pbt, $line->info_bits, $line->product_type, $line->fk_parent_line, 0, $line->fk_fournprice, $line->pa_ht, $line->label, $line->special_code, $opts, $line->situation_percent, $line->fk_unit);
+			if ($res > 0) {
+				$changed++;
+			} else {
+				dol_syslog(__METHOD__.' ligne '.((int) $line->id).' : '.$object->error, LOG_WARNING);
+			}
+		}
+		if ($changed > 0) {
+			$object->fetch($object->id);
+		}
+		return $changed;
+	}
+
+	/**
+	 * Vignette d'un produit en promotion datee : prix du client barre et prix promo dessous (comme le niveau Promo),
+	 * quand la promotion donne un prix plus bas que la remise du client.
+	 *
+	 * @param  array<string,mixed> $row Ligne de la vignette (completee)
+	 * @param  int                 $pid Produit
+	 * @return bool                     true si une promotion est montree
+	 */
+	private function tilePromotion(&$row, $pid)
+	{
+		global $conf, $langs;
+		$socid = GETPOSTINT('thirdpartyid');
+		if ($socid <= 0) {
+			$socid = $this->terminalDefaultSocid();
+		}
+		$soc = $this->promoCustomer($socid);
+		$resolver = new PromotionResolver($this->db);
+		$res = $resolver->forTiles(array((int) $pid), $soc);
+		if (empty($res[(int) $pid])) {
+			return false;
+		}
+		$p = $res[(int) $pid];
+		$sale = (float) $p['base_ttc'];
+		$remise = is_object($soc) ? (float) $soc->remise_percent : 0.0;
+		if ($sale <= 0 || (float) $p['ttc'] >= $sale * (1 - $remise / 100) - 0.005) {
+			return false;
+		}
+		$pctsuffix = '';
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_PRICE_DIFF') == 1) {
+			$pctsuffix = ' (-'.abs(round(($sale - (float) $p['ttc']) / $sale * 100)).'%)';
+		}
+		$row['public_price_formated'] = price(price2num($p['ht'], 'MT'), 1, $langs, 1, -1, -1, $conf->currency).$pctsuffix;
+		$row['public_price_ttc_formated'] = price(price2num($p['ttc'], 'MT'), 1, $langs, 1, -1, -1, $conf->currency).$pctsuffix;
+		$row['advtp_mainstrike'] = 1;
+		$row['advtp_promo'] = (string) $p['label'];
+		return true;
 	}
 
 	/**
@@ -445,14 +881,23 @@ class ActionsAdvancedTakepos
 		// Produit trouve par un code secondaire : on renvoie le code scanne comme code-barres, pour que TakePOS
 		// l'ajoute directement au panier comme sur un code-barres de fiche (resultat unique egal a la saisie).
 		$altchanged = false;
-		if ($this->altBarcodeTerm !== '' && in_array((int) $obj->rowid, $this->altBarcodeIds) && (string) $row['barcode'] !== $this->altBarcodeTerm) {
+		if ($this->familyTerm === '' && $this->altBarcodeTerm !== '' && in_array((int) $obj->rowid, $this->altBarcodeIds) && (string) $row['barcode'] !== $this->altBarcodeTerm) {
 			$row['barcode'] = $this->altBarcodeTerm;
+			$altchanged = true;
+		}
+		// Declinaisons proposees a la place d'une famille (ADVANCEDTAKEPOS_FAMILY_EXPAND) : le caissier choisit toujours
+		// lui-meme, meme s'il ne reste qu'une declinaison. TakePOS (et le scan par l'appareil photo) ajoute au panier un
+		// resultat unique dont le code-barres est egal a la saisie : un espace de largeur nulle rompt cette egalite sans
+		// changer ce qui s'affiche.
+		if ($this->familyTerm !== '' && (string) $row['barcode'] === $this->familyTerm) {
+			$row['barcode'] .= "\u{200B}";
 			$altchanged = true;
 		}
 
 		$showpublic = (getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_PUBLIC_PRICE') == 1);
 		$showstock  = (getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_STOCK') == 1);
-		if (!$showpublic && !$showstock) {
+		$showpromos = $this->promotionsEnabled();
+		if (!$showpublic && !$showstock && !$showpromos) {
 			if ($altchanged || isset($row['advtp_total'])) {
 				$this->results = $row;
 				return 1;
@@ -460,8 +905,11 @@ class ActionsAdvancedTakepos
 			return 0;
 		}
 
+		// Promotion datee (module Promotions) : prix du client barre et prix promo, a la place du prix public.
+		$promoshown = $showpromos && $this->tilePromotion($row, (int) $obj->rowid);
+
 		// Prix public : necessite les multiprices du produit.
-		if ($showpublic) {
+		if ($showpublic && !$promoshown) {
 			require_once DOL_DOCUMENT_ROOT.'/product/class/product.class.php';
 			$p = new Product($this->db);
 			if ($p->fetch((int) $obj->rowid) > 0) {
@@ -563,18 +1011,217 @@ class ActionsAdvancedTakepos
 	 */
 	public function printFieldListWhere($parameters, &$object, &$action, $hookmanager)
 	{
+		$ret = $this->searchWhere($parameters);
+		// Tri des resultats (ADVANCEDTAKEPOS_PRODUCT_SORT) : reference ou code-barres exact d'abord, puis le tri choisi
+		// a la caisse. Ce hook est le dernier de la requete de recherche (contexte cree apres « main ») : l'ORDER BY
+		// precede directement la limite de page, sauf quand le coeur ajoute un GROUP BY (stock sans entrepot de caisse).
+		// Declinaisons proposees a la place d'une famille : triees par stock decroissant, meme sans le tri de la caisse.
+		if (!empty($parameters['context']) && strpos($parameters['context'], 'takeposproductsearch') !== false
+			&& GETPOST('action', 'aZ09') == 'search' && (getDolGlobalInt('ADVANCEDTAKEPOS_PRODUCT_SORT') == 1 || $this->familyChildIn !== '')
+			&& trim(GETPOST('search_term', 'alphanohtml')) !== '' && !$this->searchHasGroupBy()) {
+			$this->resprints .= $this->searchOrderSql(trim(GETPOST('search_term', 'alphanohtml')));
+		}
+		return $ret;
+	}
+
+	/**
+	 * Recherche TakePOS : jointure du tri choisi (ventes des 12 derniers mois), placee par le coeur avant le WHERE.
+	 *
+	 * @param array<string,mixed> $parameters  Hook parameters
+	 * @param CommonObject|null   $object      Non utilise
+	 * @param string              $action      Action
+	 * @param HookManager         $hookmanager Hook manager
+	 * @return int
+	 */
+	public function printFieldListTables($parameters, &$object, &$action, $hookmanager)
+	{
+		$this->resprints = '';
+		if (empty($parameters['context']) || strpos($parameters['context'], 'takeposproductsearch') === false
+			|| GETPOST('action', 'aZ09') != 'search' || getDolGlobalInt('ADVANCEDTAKEPOS_PRODUCT_SORT') != 1 || $this->searchHasGroupBy()) {
+			return 0;
+		}
+		$sql = $this->productSortSql(self::productSortRequested(), 'p');
+		$this->resprints = $sql['join'];
+		return 0;
+	}
+
+	/**
+	 * Le coeur regroupe les resultats de recherche (GROUP BY ... HAVING) quand il filtre sur le stock sans entrepot de
+	 * caisse : aucun ORDER BY ne peut alors etre place par hook.
+	 *
+	 * @return bool
+	 */
+	private function searchHasGroupBy()
+	{
+		$term = empty($_SESSION['takeposterminal']) ? 1 : (int) $_SESSION['takeposterminal'];
+		return getDolGlobalInt('TAKEPOS_PRODUCT_IN_STOCK') == 1 && !getDolGlobalInt('CASHDESK_ID_WAREHOUSE'.$term);
+	}
+
+	/**
+	 * Tris proposes a la caisse. « promo » n'existe que si un niveau de prix promo est regle.
+	 *
+	 * @return string[] Codes de tri, dans l'ordre du menu
+	 */
+	public static function productSortCodes()
+	{
+		$codes = array('default', 'best', 'worst', 'price_asc', 'price_desc');
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_PROMO_LEVEL') > 0) {
+			$codes[] = 'promo';
+		}
+		return array_merge($codes, array('new', 'old', 'stock'));
+	}
+
+	/**
+	 * Tri demande par la caisse (parametre advtpsort), « default » si absent ou inconnu.
+	 *
+	 * @return string
+	 */
+	public static function productSortRequested()
+	{
+		$sort = GETPOST('advtpsort', 'aZ09');
+		return in_array($sort, self::productSortCodes(), true) ? $sort : 'default';
+	}
+
+	/**
+	 * Prix TTC d'un niveau de prix (dernier enregistre), en sous-requete sur l'alias du produit. La ligne la plus
+	 * recente est prise par rowid : les prix d'un niveau s'ajoutent dans l'ordre (Product::fetch trie par date puis
+	 * rowid, ce qui revient au meme hors saisie antidatee).
+	 *
+	 * @param string $alias Alias de la table produit
+	 * @param int    $level Niveau de prix
+	 * @return string       Expression SQL (NULL si le niveau n'a pas de prix)
+	 */
+	private function levelPriceSql($alias, $level)
+	{
+		$P = MAIN_DB_PREFIX;
+		return '(SELECT advtp_pp.price_ttc FROM '.$P.'product_price as advtp_pp WHERE advtp_pp.rowid = (SELECT MAX(advtp_pp2.rowid) FROM '.$P.'product_price as advtp_pp2'
+			.' WHERE advtp_pp2.fk_product = '.$alias.'.rowid AND advtp_pp2.price_level = '.((int) $level).' AND advtp_pp2.entity IN ('.getEntity('productprice').')))';
+	}
+
+	/**
+	 * Prix de vente TTC affiche sur la vignette : niveau du client de la vente (multiprix), sinon prix de la fiche.
+	 * Meme regle que completeAjaxReturnArray().
+	 *
+	 * @param string $alias Alias de la table produit
+	 * @return string       Expression SQL
+	 */
+	private function salePriceSql($alias)
+	{
+		if (!getDolGlobalString('PRODUIT_MULTIPRICES')) {
+			return $alias.'.price_ttc';
+		}
+		return 'COALESCE(NULLIF('.$this->levelPriceSql($alias, $this->getCustomerLevel()).', 0), '.$alias.'.price_ttc)';
+	}
+
+	/**
+	 * SQL d'un tri des produits de la caisse.
+	 *  - best / worst : quantites vendues sur 12 mois dans ce magasin (factures validees, avoirs deduits) ;
+	 *  - price_asc / price_desc : prix de vente TTC de la vignette ;
+	 *  - promo : produits en promotion d'abord (prix du niveau promo plus bas que le prix de vente), plus forte remise
+	 *    en tete ;
+	 *  - new / old : date de creation du produit ;
+	 *  - stock : en stock dans l'entrepot de la caisse d'abord (les services sont toujours disponibles) ;
+	 *  - default : rien (ordre du reglage TakePOS).
+	 * L'appelant ajoute le libelle et l'id en dernieres cles, pour un ordre stable d'une page a l'autre.
+	 *
+	 * @param string $sort  Code de tri
+	 * @param string $alias Alias de la table produit
+	 * @return array{join:string,keys:string[]}
+	 */
+	public function productSortSql($sort, $alias)
+	{
+		$P = MAIN_DB_PREFIX;
+		$a = $alias;
+		$join = '';
+		$keys = array();
+		if ($sort == 'best' || $sort == 'worst') {
+			$since = $this->db->idate(dol_now() - 365 * 86400);
+			$join = ' LEFT JOIN (SELECT advtp_fd.fk_product, SUM(CASE WHEN advtp_f.type = 2 THEN -advtp_fd.qty ELSE advtp_fd.qty END) as advtp_qty'
+				.' FROM '.$P.'facturedet as advtp_fd INNER JOIN '.$P.'facture as advtp_f ON advtp_f.rowid = advtp_fd.fk_facture'
+				.' WHERE advtp_f.entity IN ('.getEntity('invoice').') AND advtp_f.fk_statut IN (1, 2) AND advtp_f.type IN (0, 1, 2)'
+				." AND advtp_f.datef >= '".$this->db->escape($since)."' AND advtp_fd.fk_product > 0"
+				.' GROUP BY advtp_fd.fk_product) as advtp_sales ON advtp_sales.fk_product = '.$a.'.rowid';
+			$keys[] = 'COALESCE(advtp_sales.advtp_qty, 0) '.($sort == 'best' ? 'DESC' : 'ASC');
+		} elseif ($sort == 'price_asc' || $sort == 'price_desc') {
+			$keys[] = $this->salePriceSql($a).' '.($sort == 'price_asc' ? 'ASC' : 'DESC');
+		} elseif ($sort == 'promo' && getDolGlobalInt('ADVANCEDTAKEPOS_PROMO_LEVEL') > 0) {
+			$sale = $this->salePriceSql($a);
+			$promo = 'COALESCE('.$this->levelPriceSql($a, getDolGlobalInt('ADVANCEDTAKEPOS_PROMO_LEVEL')).', 0)';
+			$is = '('.$promo.' > 0 AND '.$promo.' < '.$sale.' - 0.0001)';
+			$keys[] = 'CASE WHEN '.$is.' THEN 0 ELSE 1 END';
+			$keys[] = 'CASE WHEN '.$is.' THEN ('.$sale.' - '.$promo.') / '.$sale.' ELSE 0 END DESC';
+		} elseif ($sort == 'new' || $sort == 'old') {
+			$keys[] = $a.'.datec '.($sort == 'new' ? 'DESC' : 'ASC');
+		} elseif ($sort == 'stock') {
+			$wh = $this->getTerminalWarehouse();
+			$stock = $wh > 0 ? '(SELECT COALESCE(SUM(advtp_ps.reel), 0) FROM '.$P.'product_stock as advtp_ps WHERE advtp_ps.fk_product = '.$a.'.rowid AND advtp_ps.fk_entrepot = '.((int) $wh).')' : $a.'.stock';
+			$keys[] = 'CASE WHEN '.$a.'.fk_product_type = 1 OR '.$stock.' > 0 THEN 0 ELSE 1 END';
+		}
+		return array('join' => $join, 'keys' => $keys);
+	}
+
+	/**
+	 * ORDER BY de la recherche : reference ou code-barres exact (et ses formes UPC/EAN, codes secondaires trouves)
+	 * d'abord, puis le tri choisi, puis l'ordre du reglage TakePOS, puis l'id.
+	 *
+	 * @param string $term Texte cherche
+	 * @return string       Clause ORDER BY
+	 */
+	private function searchOrderSql($term)
+	{
+		$codes = array();
+		foreach (self::barcodeVariants($term) as $v) {
+			$codes[] = "'".$this->db->escape($v)."'";
+		}
+		$exact = "p.ref = '".$this->db->escape($term)."'";
+		if ($codes) {
+			$exact .= ' OR p.barcode IN ('.implode(',', $codes).')';
+		}
+		if ($this->altBarcodeIds) {
+			$exact .= ' OR p.rowid IN ('.implode(',', array_map('intval', $this->altBarcodeIds)).')';
+		}
+		$sql = $this->productSortSql(getDolGlobalInt('ADVANCEDTAKEPOS_PRODUCT_SORT') == 1 ? self::productSortRequested() : 'default', 'p');
+		$keys = array_merge(array('CASE WHEN '.$exact.' THEN 0 ELSE 1 END'), $sql['keys']);
+		// Declinaisons proposees a la place d'une famille : stock decroissant (entrepot de la caisse, puis stock total),
+		// apres le tri choisi a la caisse s'il y en a un.
+		if ($this->familyChildIn !== '') {
+			$wh = $this->getTerminalWarehouse();
+			if ($wh > 0) {
+				$keys[] = '(SELECT COALESCE(SUM(advtp_fs.reel), 0) FROM '.MAIN_DB_PREFIX.'product_stock as advtp_fs WHERE advtp_fs.fk_product = p.rowid AND advtp_fs.fk_entrepot = '.((int) $wh).') DESC';
+			}
+			$keys[] = 'COALESCE(p.stock, 0) DESC';
+		}
+		$field = preg_replace('/[^a-z_]/', '', getDolGlobalString('TAKEPOS_SORTPRODUCTFIELD', 'rowid'));
+		if ($field !== '' && $field != 'rowid') {
+			$keys[] = 'p.'.$field;
+		}
+		$keys[] = 'p.rowid';
+		return ' ORDER BY '.implode(', ', $keys);
+	}
+
+	/**
+	 * Clause de recherche etendue (voir printFieldListWhere) : codes secondaires et sources mot par mot.
+	 *
+	 * @param array<string,mixed> $parameters Hook parameters
+	 * @return int
+	 */
+	private function searchWhere($parameters)
+	{
+		$this->resprints = '';
 		if (empty($parameters['context']) || strpos($parameters['context'], 'takeposproductsearch') === false) {
 			return 0;
 		}
 		global $filteroncategids;
 
-		$this->resprints = '';
 		$this->altBarcodeIds = array();
 		$this->altBarcodeTerm = '';
+		$this->familyChildIn = '';
+		$this->familyTerm = '';
 		$term = trim(GETPOST('search_term', 'alphanohtml'));
 		if ($term === '') {
 			return 0;
 		}
+		$family = $this->familyExpandEnabled();
 		// Codes (egalite stricte, ajout direct au panier) et references (jetons ref:..., cherchees mot par mot).
 		$codesources = array();
 		$refsources = array();
@@ -588,11 +1235,24 @@ class ActionsAdvancedTakepos
 		}
 		$ids = array();
 		// Un code se scanne d'un bloc : pas d'espace, au moins 6 caracteres (la recherche part a chaque touche).
-		if ($codesources && preg_match('/^[0-9A-Za-z._-]{6,64}$/', $term)) {
-			$ids = $this->altBarcodeProductIds(self::barcodeVariants($term), implode(',', $codesources));
+		// Les autres formes du code-barres de la fiche (UPC-A 12 chiffres <-> EAN-13 « 0... ») sont cherchees meme sans
+		// source de codes secondaires : la douchette d'Argonaute lit 768225040262, la fiche porte 0768225040262.
+		if (preg_match('/^[0-9A-Za-z._-]{6,64}$/', $term)) {
+			$variants = self::barcodeVariants($term);
+			if ($codesources || count($variants) > 1) {
+				$ids = $this->altBarcodeProductIds($variants, implode(',', $codesources));
+			}
 		}
 		$words = $this->extendedSearchSql($term, $refsources);
-		if (empty($ids) && $words['where'] === '') {
+		// Familles vides (ADVANCEDTAKEPOS_FAMILY_EXPAND) : masquees partout, et leurs declinaisons proposees a la place
+		// quand la recherche porte sur leur code, leur reference ou leur libelle.
+		$hide = '';
+		$childin = '';
+		if ($family) {
+			$hide = $this->familyHiddenSql('p');
+			$childin = $this->familyChildrenIn($term, $ids);
+		}
+		if (empty($ids) && $words['where'] === '' && !$family) {
 			return 0;
 		}
 
@@ -611,15 +1271,100 @@ class ActionsAdvancedTakepos
 		if ($words['where'] !== '') {
 			$branches[] = $words['where'];
 		}
+		if ($childin !== '') {
+			$branches[] = $childin;
+		}
 
 		$this->altBarcodeIds = $ids;
 		$this->altBarcodeTerm = $ids ? $term : '';
+		$this->familyChildIn = $childin;
+		$this->familyTerm = ($childin !== '') ? $term : '';
 		// La branche etendue contient deja tout ce que trouve la clause du coeur (reference, libelle et code-barres y
 		// sont cherches mot par mot) : « AND 1 = 0 » eteint la branche du coeur, que MariaDB/MySQL elimine a la
 		// preparation, et les LIKE ne sont evalues qu'une fois par produit. Elle eteint aussi, pour un !mot, les
 		// produits que le coeur garderait alors qu'une source etendue les designe.
-		$this->resprints = ($words['where'] !== '' ? ' AND 1 = 0' : '').' OR ('.$base.' AND ('.implode(' OR ', $branches).'))';
+		// Sinon, la condition des familles masquees s'ajoute a la branche du coeur (sortie placee juste apres sa clause,
+		// sans parentheses : le AND s'y rattache).
+		$out = '';
+		if ($words['where'] !== '') {
+			$out .= ' AND 1 = 0';
+		} elseif ($hide !== '') {
+			$out .= ' AND '.$hide;
+		}
+		if ($branches) {
+			$out .= ' OR ('.$base.' AND ('.implode(' OR ', $branches).')'.($hide !== '' ? ' AND '.$hide : '').')';
+		}
+		$this->resprints = $out;
 		return 0;
+	}
+
+	/**
+	 * Regle des familles vides (ADVANCEDTAKEPOS_FAMILY_EXPAND) : option active et module productfamily present.
+	 *
+	 * @return bool
+	 */
+	private function familyExpandEnabled()
+	{
+		return getDolGlobalInt('ADVANCEDTAKEPOS_FAMILY_EXPAND') == 1 && isModEnabled('productfamily')
+			&& $this->columnExists(MAIN_DB_PREFIX.'productfamily_link', 'fk_parent');
+	}
+
+	/**
+	 * Condition SQL vraie pour un produit qui n'est PAS une famille vide. Une famille vide est le parent d'un lien
+	 * productfamily (types kezia et parent), sans stock (stock total <= 0), qui a au moins une declinaison en vente
+	 * a proposer a sa place. Une famille qui a encore du stock reste visible ; une famille sans declinaison en vente
+	 * aussi (elle resterait sinon introuvable).
+	 *
+	 * @param string $alias Alias de la table produit
+	 * @return string
+	 */
+	private function familyHiddenSql($alias)
+	{
+		$P = MAIN_DB_PREFIX;
+		return 'NOT (COALESCE('.$alias.'.stock, 0) <= 0 AND EXISTS (SELECT 1 FROM '.$P.'productfamily_link as advtp_fl'
+			.' INNER JOIN '.$P.'product as advtp_fc ON advtp_fc.rowid = advtp_fl.fk_child AND advtp_fc.tosell = 1'
+			.' WHERE advtp_fl.fk_parent = '.$alias.'.rowid AND advtp_fl.link_type IN ('.self::FAMILY_LINK_TYPES.')))';
+	}
+
+	/**
+	 * Declinaisons en vente des familles vides que designe la recherche : par leur code (code-barres de la fiche, ou
+	 * code secondaire deja trouve dans $codeids : prix fournisseur, ean_kezia, codes du module multibarcode...), leur
+	 * reference ou leur libelle (memes mots que la recherche du coeur).
+	 *
+	 * @param string $term    Texte cherche
+	 * @param int[]  $codeids Produits trouves par un code secondaire
+	 * @return string         Condition 'p.rowid IN (...)', '' si aucune famille vide n'est designee
+	 */
+	private function familyChildrenIn($term, $codeids)
+	{
+		$P = MAIN_DB_PREFIX;
+		$match = natural_search(array('f.ref', 'f.label', 'f.barcode'), $term, 0, 1);
+		if ($codeids) {
+			$match = '('.($match !== '' ? $match.' OR ' : '').'f.rowid IN ('.implode(',', array_map('intval', $codeids)).'))';
+		}
+		if ($match === '') {
+			return '';
+		}
+		$sql = 'SELECT DISTINCT fl.fk_child as id FROM '.$P.'productfamily_link as fl'
+			.' INNER JOIN '.$P.'product as f ON f.rowid = fl.fk_parent'
+			.' INNER JOIN '.$P.'product as c ON c.rowid = fl.fk_child'
+			.' WHERE fl.link_type IN ('.self::FAMILY_LINK_TYPES.')'
+			.' AND f.entity IN ('.getEntity('product').') AND f.tosell = 1 AND COALESCE(f.stock, 0) <= 0'
+			.' AND c.entity IN ('.getEntity('product').') AND c.tosell = 1'
+			.' AND '.$match;
+		$resql = $this->db->query($sql.$this->db->plimit(self::EXTENDED_SEARCH_MAX_IDS + 1));
+		if (!$resql) {
+			dol_syslog(__METHOD__.' '.$this->db->lasterror(), LOG_WARNING);
+			return '';
+		}
+		$ids = array();
+		while ($o = $this->db->fetch_object($resql)) {
+			$ids[(int) $o->id] = (int) $o->id;
+		}
+		if (count($ids) > self::EXTENDED_SEARCH_MAX_IDS) {
+			return 'p.rowid IN ('.$sql.')';
+		}
+		return $ids ? 'p.rowid IN ('.implode(',', $ids).')' : '';
 	}
 
 	/**
@@ -790,6 +1535,12 @@ class ActionsAdvancedTakepos
 			$sql = '';
 			if ($src === 'pfp') {
 				$sql = "SELECT fk_product as id FROM ".MAIN_DB_PREFIX."product_fournisseur_price WHERE barcode IN (".$in.")";
+			} elseif ($src === 'multibarcode') {
+				// Codes secondaires du module multibarcode : seulement les codes actifs (un code archive est aussi porte
+				// par un autre produit).
+				if (isModEnabled('multibarcode') && $this->columnExists(MAIN_DB_PREFIX.'product_barcode_alias', 'active')) {
+					$sql = "SELECT fk_product as id FROM ".MAIN_DB_PREFIX."product_barcode_alias WHERE active = 1 AND entity IN (".getEntity('product').") AND barcode IN (".$in.")";
+				}
 			} elseif (preg_match('/^ef:([a-zA-Z0-9_]+)$/', $src, $m)) {
 				if ($this->columnExists(MAIN_DB_PREFIX.'product_extrafields', $m[1])) {
 					$sql = "SELECT fk_object as id FROM ".MAIN_DB_PREFIX."product_extrafields WHERE ".$m[1]." IN (".$in.")";
@@ -885,56 +1636,66 @@ class ActionsAdvancedTakepos
 		// HOTFIX bug coeur (bande <768px) : Search2/MoreProducts remplissent les vignettes sans retirer la
 		// classe divempty, que le CSS mobile masque -> les resultats de recherche restent invisibles.
 		$js .= "if(data[$dx]){\$('#prodiv'+$el).removeClass('divempty');}\n";
+		// Decorations d'une vignette (badge stock, prix public ou promo, icone fiche) dans une fonction unique,
+		// window.advtpDecorate(pos, produit) : le coeur n'execute ce hook qu'au chargement d'une categorie et dans la
+		// recherche, pas dans MoreProducts (pages suivantes, rechargement apres un tri). onceJs() la rappelle donc
+		// apres chaque reponse getProducts.
+		$dec = '';
 
 		// --- Stock : badge dedie, reproduit takeposSetStock() du port ---
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_STOCK') == 1) {
 			$sttitle = dol_escape_js($langs->trans('AdvTakeposStockHelp'));
 			$svclabel = dol_escape_js($langs->transnoentitiesnoconv('AdvTakeposServiceBadge'));
 			$svctitle = dol_escape_js($langs->transnoentitiesnoconv('AdvTakeposServiceBadgeHelp'));
-			$js .= "(function(){var d=data[$dx],pos=$el;";
-			$js .= " if(d&&d['advtp_service']==1){if(\$('#prostock'+pos).length===0){\$('#proprice'+pos).after('<div id=\"prostock'+pos+'\"></div>');}\$('#prostock'+pos).attr('class','productstock advtakeposstock advtp-svcbadge').attr('title','".$svctitle."').text('".$svclabel."');return;}";
-			$js .= " if(!d||typeof d['stock_total']==='undefined'||d['stock_total']===null){\$('#prostock'+pos).attr('class','').attr('title','').html('');return;}";
+			$dec .= "(function(){";
+			$dec .= " if(d&&d['advtp_service']==1){if(\$('#prostock'+pos).length===0){\$('#proprice'+pos).after('<div id=\"prostock'+pos+'\"></div>');}\$('#prostock'+pos).attr('class','productstock advtakeposstock advtp-svcbadge').attr('title','".$svctitle."').text('".$svclabel."');return;}";
+			$dec .= " if(!d||typeof d['stock_total']==='undefined'||d['stock_total']===null){\$('#prostock'+pos).attr('class','').attr('title','').html('');return;}";
 			// Reutilise l'element #prostock du coeur s'il existe (port applique), sinon le cree apres le prix.
-			$js .= " if(\$('#prostock'+pos).length===0){\$('#proprice'+pos).after('<div id=\"prostock'+pos+'\"></div>');}";
-			$js .= " var total=d['stock_total'],local=d['stock_local'];";
+			$dec .= " if(\$('#prostock'+pos).length===0){\$('#proprice'+pos).after('<div id=\"prostock'+pos+'\"></div>');}";
+			$dec .= " var total=d['stock_total'],local=d['stock_local'];";
 			// Le stock suit le NOMBRE DE LIGNES du prix : 2 lignes si le prix public s'affiche (prix sur 2 lignes),
 			// sinon 1 ligne -- pour que les deux badges gardent la meme hauteur.
-			$js .= " var hastwo=(d['$pubkey']!==undefined&&d['$pubkey']!==null&&d['$pubkey']!=='');";
-			$js .= " var html;";
-			$js .= " if(typeof local==='undefined'||local===null||local===total){html=String(total);}";
-			$js .= " else if(hastwo){html=local+'<span class=\"advtp-stocktotal\">'+total+'</span>';}";
-			$js .= " else{html=local+' <span class=\"advtp-stockinline\">/ '+total+'</span>';}";
+			$dec .= " var hastwo=(d['$pubkey']!==undefined&&d['$pubkey']!==null&&d['$pubkey']!=='');";
+			$dec .= " var html;";
+			$dec .= " if(typeof local==='undefined'||local===null||local===total){html=String(total);}";
+			$dec .= " else if(hastwo){html=local+'<span class=\"advtp-stocktotal\">'+total+'</span>';}";
+			$dec .= " else{html=local+' <span class=\"advtp-stockinline\">/ '+total+'</span>';}";
 			// Pas de prefixe 'Stock:' (l'info-bulle l'explique) pour rester compact et ne pas chevaucher le prix.
-			$js .= " \$('#prostock'+pos).attr('class','productstock advtakeposstock').attr('title','".$sttitle."').html(html);";
-			$js .= "})();\n";
+			$dec .= " \$('#prostock'+pos).attr('class','productstock advtakeposstock').attr('title','".$sttitle."').html(html);";
+			$dec .= "})();\n";
 		}
 
 		// --- Prix public (+ % eventuel deja dans la donnee) : reproduit takeposAppendPublicPrice() ---
-		if (getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_PUBLIC_PRICE') == 1) {
-			$js .= "(function(){var d=data[$dx],pos=$el; if(!d)return;";
-			$js .= " var pub=d['$pubkey']; if(typeof pub==='undefined'||pub===null||pub==='')return;";
-			$js .= " var el=\$('#proprice'+pos); if(el.length===0||el.html()===pub)return;";
-			$js .= " if(el.find('.productpublicprice').length>0)return;";
-			$js .= " if(d['advtp_mainstrike']==1){el.wrapInner('<span class=\"advtp-mainprice advtp-strike\"></span>');}";
-			$js .= " el.append(' <span class=\"productpublicprice'+(d['advtp_mainstrike']==1?' advtp-promoline':'')+'\">'+pub+'</span>');";
-			$js .= "})();\n";
+		// Sert aussi aux promotions datees (prix barre + prix promo), meme sans affichage du prix public.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_PUBLIC_PRICE') == 1 || $this->promotionsEnabled()) {
+			$dec .= "(function(){if(!d)return;";
+			$dec .= " var pub=d['$pubkey']; if(typeof pub==='undefined'||pub===null||pub==='')return;";
+			$dec .= " var el=\$('#proprice'+pos); if(el.length===0||el.html()===pub)return;";
+			$dec .= " if(el.find('.productpublicprice').length>0)return;";
+			$dec .= " if(d['advtp_mainstrike']==1){el.wrapInner('<span class=\"advtp-mainprice advtp-strike\"></span>');}";
+			$dec .= " el.append(' <span class=\"productpublicprice'+(d['advtp_mainstrike']==1?' advtp-promoline':'')+'\">'+pub+'</span>');";
+			$dec .= " if(d['advtp_promo']){el.find('.productpublicprice').attr('title',d['advtp_promo']);}";
+			$dec .= "})();\n";
 		}
 
 		// --- Fiche produit en popup : icone (i) sur chaque vignette, ouvre product/card.php en modale ---
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_PRODUCT_CARD_POPUP') == 1) {
 			$cardurl = dol_escape_js($this->productCardUrlPrefix());
-			$js .= "(function(){var d=data[$dx],pos=$el;var pd=\$('#prodiv'+pos);if(!pd.length)return;";
-			$js .= " if(!d||!d.rowid||pd.attr('data-iscat')=='1'){pd.find('.advtp-pinfo').remove();return;}";
-			$js .= " var ic=pd.find('.advtp-pinfo');";
-			$js .= " if(ic.length===0){pd.append('<span class=\"advtp-pinfo advtp-cardlink fa fa-info-circle\"></span>');ic=pd.find('.advtp-pinfo');}";
-			$js .= " ic.attr('data-advtp-url','".$cardurl."'+d.rowid).attr('data-advtp-title',d.label||'');";
-			$js .= "})();\n";
+			$dec .= "(function(){var pd=\$('#prodiv'+pos);if(!pd.length)return;";
+			$dec .= " if(!d||!d.rowid||pd.attr('data-iscat')=='1'){pd.find('.advtp-pinfo').remove();return;}";
+			$dec .= " var ic=pd.find('.advtp-pinfo');";
+			$dec .= " if(ic.length===0){pd.append('<span class=\"advtp-pinfo advtp-cardlink fa fa-info-circle\"></span>');ic=pd.find('.advtp-pinfo');}";
+			$dec .= " ic.attr('data-advtp-url','".$cardurl."'+d.rowid).attr('data-advtp-title',d.label||'');";
+			$dec .= "})();\n";
 		}
 
 		// (Le niveau de prix est mis a jour cote invoice.php via completeTakePosInvoiceHeader, qui se recharge
 		//  a chaque Refresh() — donc a chaque changement de panier/client. Rien a faire par vignette ici.)
 
 		// --- Bloc execute une seule fois (aussi pose par l'en-tete du panier, voir onceJs()) ---
+		$js .= "if(!window.advtpDecorate){window.advtpDecorate=function(pos,d){".$dec."};}\n";
+		$js .= "window.advtpDecorate($el,data[$dx]);\n";
+
 		$js .= $this->onceJs();
 
 		$this->resprints = $js;
@@ -1012,6 +1773,11 @@ class ActionsAdvancedTakepos
 		$once = '';
 		$css = $this->buildCss();
 		$once .= "if(\$('#advtakepos-style').length===0){\$('head').append('<style id=\"advtakepos-style\">".$css."</style>');}\n";
+		// Recherche validee par Entree (douchette ou clavier) : le texte reste selectionne s'il n'a pas ete consomme (aucun
+		// ajout direct), pour que le scan suivant le remplace au lieu de s'y coller (768225040262768225040262...).
+		$once .= "\$(document).on('keydown','#search',function(e){if(e.key==='Enter'||e.keyCode===13){window.advtpEnterSearch=1;}});";
+		$once .= "jQuery(document).ajaxComplete(function(e,x,st){if(window.advtpEnterSearch&&st&&st.url&&st.url.indexOf('action=search')>=0){window.advtpEnterSearch=0;";
+		$once .= "setTimeout(function(){var s=document.getElementById('search');if(s&&s.value!==''&&document.activeElement===s){s.select();}},0);}});\n";
 		// Nos badges #prostock ne sont pas connus du coeur : on nettoie UNIQUEMENT ceux des vignettes qui
 		// ne montrent plus un produit (categorie ou case vide) - jamais ceux des produits encore affiches.
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_STOCK') == 1) {
@@ -1024,6 +1790,15 @@ class ActionsAdvancedTakepos
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_PRODUCT_CARD_POPUP') == 1) {
 			$once .= "window.advtpCleanPinfo=function(){\$('.advtp-pinfo').each(function(){var pd=\$(this).closest('[id^=prodiv]');if(!pd.length)return;if(pd.attr('data-iscat')=='1'||!pd.attr('data-rowid')){\$(this).remove();}});};\n";
 			$once .= "jQuery(document).ajaxComplete(function(e,x,st){if(st&&st.url&&(st.url.indexOf('action=search')>=0||st.url.indexOf('action=getProducts')>=0)){window.advtpCleanPinfo();}});\n";
+		}
+		// Vignettes remplies par MoreProducts (pages suivantes, rechargement apres un tri) : le coeur n'y execute pas
+		// completeJSProductDisplay. Apres chaque reponse getProducts, chaque vignette produit est redecoree a partir de
+		// la reponse (la decoration est sans effet sur une vignette deja decoree).
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_STOCK') == 1 || getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_PUBLIC_PRICE') == 1 || getDolGlobalInt('ADVANCEDTAKEPOS_PRODUCT_CARD_POPUP') == 1) {
+			$once .= "jQuery(document).ajaxComplete(function(e,x,st){if(!st||!st.url||st.url.indexOf('action=getProducts')<0||typeof window.advtpDecorate!=='function'){return;}";
+			$once .= "var data=x&&x.responseJSON;if(!Array.isArray(data)){try{data=JSON.parse(x.responseText);}catch(err){return;}}if(!Array.isArray(data)){return;}";
+			$once .= "var by={};data.forEach(function(p){if(p&&p.id){by[String(p.id)]=p;}});";
+			$once .= "jQuery('.div5 [id^=prodiv]').each(function(){var m=/^prodiv(\\d+)$/.exec(this.id);if(!m||this.getAttribute('data-iscat')=='1'){return;}var r=this.getAttribute('data-rowid');window.advtpDecorate(m[1],r?(by[r]||null):null);});});\n";
 		}
 		// Couleur des categories (ADVANCEDTAKEPOS_CATEGORY_COLORS) : le coeur n'utilise que l'image. Le fond des
 		// vignettes de categorie (zone des categories) et de sous-categorie (zone produits) prend la couleur saisie
@@ -1044,6 +1819,57 @@ class ActionsAdvancedTakepos
 			$once .= "if(typeof MoreCategories==='function'&&!MoreCategories.__advtpCol){var advtpMC=MoreCategories;window.MoreCategories=function(){var r=advtpMC.apply(this,arguments);window.advtpCatColor();return r;};window.MoreCategories.__advtpCol=1;}\n";
 			$once .= "jQuery(document).ajaxComplete(function(e,x,st){if(st&&st.url&&(st.url.indexOf('action=search')>=0||st.url.indexOf('action=getProducts')>=0)){window.advtpCatColor();}});\n";
 			$once .= "window.advtpCatColor();\n";
+		}
+		// Photos des vignettes (ADVANCEDTAKEPOS_TILES_PHOTOS, avec TILES_NO_IMAGE) : une vignette montre sa photo quand elle
+		// en a une, la vignette texte sinon. ajax/tileimages.php applique la regle de takepos/genimg aux vignettes affichees
+		// (reponses gardees en memoire) ; classe advtp-hasimg reposee apres chaque affichage de categories, de produits ou
+		// de resultats de recherche. global:false : la requete ne relance pas les ecouteurs ajaxComplete.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_TILES_NO_IMAGE') == 1 && getDolGlobalInt('ADVANCEDTAKEPOS_TILES_PHOTOS') == 1) {
+			$once .= 'window.advtpTileImg=(function(){var K={cat:{},pro:{}},U='.json_encode(dol_buildpath('/advancedtakepos/ajax/tileimages.php', 1)).';'
+				.'function L(){var o=[];'
+				.'jQuery(".div4 [id^=catdiv]").each(function(){if(!/^catdiv\\d+$/.test(this.id)){return;}var id=parseInt(jQuery(this).attr("data-rowid"),10)||0;if(String(this.className).indexOf("divempty")>=0){id=0;}o.push({e:this,t:"cat",id:id});});'
+				.'jQuery(".div5 [id^=prodiv]").each(function(){if(!/^prodiv\\d+$/.test(this.id)){return;}var id=parseInt(jQuery(this).attr("data-rowid"),10)||0;o.push({e:this,t:(jQuery(this).attr("data-iscat")=="1"?"cat":"pro"),id:id});});'
+				.'return o;}'
+				.'function A(o){o.forEach(function(x){x.e.classList.toggle("advtp-hasimg",!!(x.id&&K[x.t][x.id]===1));});}'
+				.'return function(){var o=L();A(o);var n={cat:[],pro:[]};'
+				.'o.forEach(function(x){if(x.id&&K[x.t][x.id]===undefined){K[x.t][x.id]=-1;n[x.t].push(x.id);}});'
+				.'if(!n.cat.length&&!n.pro.length){return;}'
+				.'jQuery.ajax({url:U,dataType:"json",global:false,data:{cat:n.cat.join(","),pro:n.pro.join(",")}}).done(function(d){'
+				.'n.cat.forEach(function(i){K.cat[i]=0;});n.pro.forEach(function(i){K.pro[i]=0;});'
+				.'((d&&d.cat)||[]).forEach(function(i){K.cat[i]=1;});((d&&d.pro)||[]).forEach(function(i){K.pro[i]=1;});A(L());'
+				.'}).fail(function(){n.cat.forEach(function(i){delete K.cat[i];});n.pro.forEach(function(i){delete K.pro[i];});});};})();'."\n";
+			$once .= 'if(typeof PrintCategories==="function"&&!PrintCategories.__advtpImg){var advtpPCi=PrintCategories;window.PrintCategories=function(){var r=advtpPCi.apply(this,arguments);window.advtpTileImg();return r;};window.PrintCategories.__advtpImg=1;}'."\n";
+			$once .= 'if(typeof MoreCategories==="function"&&!MoreCategories.__advtpImg){var advtpMCi=MoreCategories;window.MoreCategories=function(){var r=advtpMCi.apply(this,arguments);window.advtpTileImg();return r;};window.MoreCategories.__advtpImg=1;}'."\n";
+			$once .= 'jQuery(document).ajaxComplete(function(e,x,st){if(st&&st.url&&(st.url.indexOf("action=search")>=0||st.url.indexOf("action=getProducts")>=0)){window.advtpTileImg();}});'."\n";
+			$once .= 'window.advtpTileImg();'."\n";
+		}
+		// Description des lignes repliee sous un lien « Description » (ADVANCEDTAKEPOS_LINE_DESC_FOLD) : js/descfold.js.php.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_DESC_FOLD') == 1) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/descfold.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/descfold.js.php'))."');\n";
+		}
+		// Lignes modifiables au clic (ADVANCEDTAKEPOS_LINE_CLICK_EDIT), pour les postes a souris et clavier : js/linecells.js.php.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_CLICK_EDIT') == 1) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/linecells.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/linecells.js.php'))."');\n";
+		}
+		// Tri des produits (ADVANCEDTAKEPOS_PRODUCT_SORT) : bouton « Trier » et appels du coeur completes (js/prodsort.js.php).
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_PRODUCT_SORT') == 1) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/prodsort.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/prodsort.js.php'))."');\n";
+		}
+		// Dossiers SAV (ADVANCEDTAKEPOS_SAV, module SAV) : fenetre SAV, scan SAV-, controle au clic sur Payer (js/sav.js.php).
+		if ($this->savEnabled()) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/sav.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/sav.js.php'))."');\n";
+		}
+		// Commande + acompte (ADVANCEDTAKEPOS_ORDER_DEPOSIT) : fenetres de commande et de reglement (js/orderdeposit.js.php).
+		if ($this->orderDepositEnabled()) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/orderdeposit.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/orderdeposit.js.php'))."');\n";
+		}
+		// Retrait commande (phase 3 de Commande + acompte) : colis prets, chargement sur le ticket (js/pickup.js.php).
+		if ($this->pickupEnabled()) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/pickup.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/pickup.js.php'))."');\n";
+		}
+		// Selection de plusieurs lignes du panier (ADVANCEDTAKEPOS_LINE_MULTISELECT) : remise et suppression groupees.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_MULTISELECT') == 1) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/multisel.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/multisel.js.php'))."');\n";
 		}
 		// Fil d'Ariane des categories (ADVANCEDTAKEPOS_CATEGORY_BREADCRUMB) : js/catnav.js.php.
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_CATEGORY_BREADCRUMB') == 1) {
@@ -1067,6 +1893,33 @@ class ActionsAdvancedTakepos
 			// ClearSearch(false) (croix du champ, ajout d'un produit trouve) vide le champ mais garde les resultats : la pastille
 			// reste ; ClearSearch(true) vide aussi la grille.
 			$once .= "if(typeof ClearSearch==='function'&&!ClearSearch.__advtpCnt){var advtpCS=ClearSearch;window.ClearSearch=function(c){if(c){window.advtpSearchCountHide();}return advtpCS.apply(this,arguments);};window.ClearSearch.__advtpCnt=1;}\n";
+		}
+		// Lecture d'un code-barres par l'appareil photo (ADVANCEDTAKEPOS_CAMERA_SCAN) : bouton camera a cote de la recherche
+		// sur telephone et tablette (js/camscan.js.php, ZXing charge au premier usage).
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_CAMERA_SCAN') == 1) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/camscan.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/camscan.js.php'))."');\n";
+		}
+		// Bon d'achat scanne dans l'ecran de vente : reconnu au lieu de partir dans la recherche d'articles (js/gvscan.js.php).
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_GIFTVOUCHER') == 1 && isModEnabled('giftvoucher')) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/gvscan.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/gvscan.js.php'))."');\n";
+		}
+		// Douchette : la recherche se lance toute seule, meme quand le champ de recherche n'a plus le focus (js/scanwedge.js.php).
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_SCAN_ANYWHERE') == 1) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/scanwedge.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/scanwedge.js.php'))."');\n";
+		}
+		// Changer le mode de paiement d'un ticket (js/paymode.js.php) : bouton de la caisse et lignes de la cloture.
+		if ($this->payModeFixEnabled()) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/paymode.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/paymode.js.php'))."');\n";
+		}
+		// Aide a la cloture de caisse (ADVANCEDTAKEPOS_CLOSING_AID) : decompte et pointage dans la fenetre de cloture du
+		// coeur, cloture du tiroir commun (js/cashclose.js.php).
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_CLOSING_AID') == 1 || getDolGlobalInt('ADVANCEDTAKEPOS_CASH_MOVES') == 1) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/cashclose.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/cashclose.js.php'))."');\n";
+		}
+		// Ecran principal (js/posui.js.php) : grille d'actions (fonctions de caisse en deuxieme page ; avec les couleurs de
+		// marque, Encaisser + reste du sur deux cases, Supprimer la vente loin d'Encaisser) et sous-titre de la touche C.
+		if ($this->posUiLoaded()) {
+			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/posui.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/posui.js.php'))."');\n";
 		}
 		// Ecran tactile vu comme un ordinateur (Chrome de l'ELO : UA X11, layout classic) : le coeur remet le focus sur
 		// #search apres chaque clic (ClearSearch -> setFocusOnSearchField), Android ouvre alors son clavier et sa barre de
@@ -1171,6 +2024,14 @@ class ActionsAdvancedTakepos
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_UNIT_PRICE_TTC') == 1 && is_object($line)) {
 			$v = (float) $line->subprice * (1 + (float) $line->tva_tx / 100);
 			$puttcattr = ' data-advtp-puttc="'.dol_escape_htmltag(price(price2num($v, 'MT'), 0, $langs, 1, -1, -1).' '.$langs->getCurrencySymbol($conf->currency)).'"';
+			// Prix NET unitaire de la ligne (remise deduite), affiche dans la cellule P.U. TTC (demande de Jose du 26/11) :
+			// un changement de prix devient une remise (modes 1 et 2), la cellule montre le prix paye ; le prix officiel
+			// est sur le bouton « Tarif initial » du popup. Le mode natif 0 (remise gardee a la saisie) garde le P.U.
+			// data-advtp-puttc reste le P.U. avant remise : c'est la base de conversion du prix saisi en remise.
+			if (getDolGlobalInt('ADVANCEDTAKEPOS_PRICE_DISCOUNT_MODE', 1) >= 1) {
+				$vn = $v * (1 - (float) $line->remise_percent / 100);
+				$puttcattr .= ' data-advtp-netttc="'.dol_escape_htmltag(price(price2num($vn, 'MT'), 0, $langs, 1, -1, -1).' '.$langs->getCurrencySymbol($conf->currency)).'"';
+			}
 		}
 		// Tarif initial de la ligne (bouton reset du popup) : prix catalogue du niveau du client
 		// + prix promo eventuel -- le JS recalcule "PU = catalogue, remise = ecart vers la promo".
@@ -1197,8 +2058,40 @@ class ActionsAdvancedTakepos
 					}
 				}
 			}
+			// Promotion datee posee sur la ligne : le tarif initial du popup est la promotion elle-meme (PU de presentation
+			// moins le taux pose), pour que le bouton la retrouve au lieu de l'effacer.
+			if ($this->promotionsEnabled() && !empty($line->array_options['options_promotions_ref']) && isset($line->array_options['options_promotions_rate']) && $line->array_options['options_promotions_rate'] !== '') {
+				$pres = ($basettc !== null) ? (float) $basettc : null;
+				$publevel = $this->publicPriceLevel();
+				if ($publevel != $lvl) {
+					$pubttc = $this->levelPriceTtc((int) $line->fk_product, $publevel);
+					if ($pubttc !== null && ($pres === null || $pubttc > $pres)) {
+						$pres = $pubttc;
+					}
+				}
+				if ($pres !== null && $pres > 0) {
+					$basettc = $pres;
+					$prttc = $pres * (1 - (float) $line->array_options['options_promotions_rate'] / 100);
+				}
+				// Remise de la promotion encore en place : automatique, donc en gras comme la remise de reference.
+				if (abs((float) $line->remise_percent - (float) $line->array_options['options_promotions_rate']) <= 0.00005) {
+					$auto = 1;
+					$puttcattr .= ' data-advtp-promo="'.dol_escape_htmltag((string) $line->array_options['options_promotions_ref']).'"';
+				}
+			}
 			if ($basettc !== null && $basettc > 0) { $puttcattr .= ' data-advtp-basettc="'.price2num($basettc, 'MT').'"'; }
 			if ($prttc !== null && $prttc > 0) { $puttcattr .= ' data-advtp-promottc="'.price2num($prttc, 'MT').'"'; }
+		}
+		// Valeurs brutes de la ligne pour la fenetre de saisie et la saisie dans les cellules : lues ici plutot que dans
+		// les cellules du tableau, dont l'index ne correspond pas toujours a celui de l'en-tete (colonnes ajoutees par
+		// d'autres modules, vendeur...). Prix net unitaire TTC = ce que le client paie a l'unite.
+		if (is_object($line)) {
+			$unitttc = (float) $line->subprice * (1 + (float) $line->tva_tx / 100);
+			$puttcattr .= ' data-advtp-netunit="'.price2num($unitttc * (1 - (float) $line->remise_percent / 100), 'MT').'"';
+			$puttcattr .= ' data-advtp-unit="'.price2num($unitttc, 'MT').'"';
+			$puttcattr .= ' data-advtp-qty="'.((float) $line->qty).'"';
+			$puttcattr .= ' data-advtp-remise="'.((float) $line->remise_percent).'"';
+			$puttcattr .= ' data-advtp-product="'.((int) $line->fk_product).'"';
 		}
 		$out = '<td class="linecolqty right advtpppc nowraponall" data-advtp-auto="'.$auto.'"'.$puttcattr.'>';
 		if ($ttc !== null) {
@@ -1219,6 +2112,11 @@ class ActionsAdvancedTakepos
 		if (empty($parameters['context']) || strpos($parameters['context'], 'takeposinvoice') === false) {
 			return 0;
 		}
+		// Promotions datees : requalification des lignes du brouillon AVANT tout calcul sur la vente (reste a payer,
+		// badges...) et avant le rendu des lignes et du total par invoice.php, qui suivent ce crochet.
+		if ($this->promotionsEnabled()) {
+			$this->requalifyPromotions($object);
+		}
 		global $langs;
 		$showlevel = (getDolGlobalInt('ADVANCEDTAKEPOS_SHOW_LEVEL_IN_TITLE') == 1);
 		$showcart  = (getDolGlobalInt('ADVANCEDTAKEPOS_CART_CUSTOMER') == 1);
@@ -1229,6 +2127,32 @@ class ActionsAdvancedTakepos
 		// Bloc une fois du module (styles compris) des le chargement de la page, sans attendre l'affichage d'un article :
 		// les vignettes ne tournent pas a l'entree quand la premiere categorie n'a pas d'article.
 		$js .= $this->onceJs();
+
+		// Bouton « Credits disponibles » du coeur (CreditList) : grise et inactif quand le client de la vente n'a aucun credit
+		// utilisable (meme requete que takepos/creditnote_apply.php), sinon le montant disponible s'affiche dessus.
+		// Recalcule a chaque rendu du panier (changement de client, avoir applique).
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_CREDIT_BUTTON_STATE') == 1) {
+			global $conf;
+			$langs->load('advancedtakepos@advancedtakepos');
+			$nb = 0;
+			$avail = 0;
+			if (!empty($object->id) && !empty($object->socid) && $object->socid > 0) {
+				$sql = "SELECT COUNT(*) as nb, SUM(amount_ttc) as ttc FROM ".MAIN_DB_PREFIX."societe_remise_except";
+				$sql .= " WHERE entity = ".((int) $conf->entity)." AND discount_type = 0 AND fk_soc = ".((int) $object->socid);
+				$sql .= " AND fk_facture IS NULL AND fk_facture_line IS NULL";
+				$resql = $this->db->query($sql);
+				if ($resql && ($o = $this->db->fetch_object($resql))) {
+					$nb = (int) $o->nb;
+					$avail = (float) $o->ttc;
+				}
+			}
+			$amount = $nb > 0 ? price(price2num($avail, 'MT'), 0, $langs, 1, -1, 2, $conf->currency) : '';
+			$title = $nb > 0 ? $langs->transnoentitiesnoconv('AdvTakeposCreditsAvail', $nb, $amount) : $langs->transnoentitiesnoconv('AdvTakeposCreditsNone');
+			$js .= "(function(){var b=jQuery('.div3 button.actionbutton').filter(function(){return /CreditList\\(/.test(this.getAttribute('onclick')||'');}).get(0);if(!b){return;}";
+			$js .= "var on=".($nb > 0 ? 1 : 0).";b.disabled=!on;b.style.opacity=on?'':'.4';b.style.cursor=on?'':'not-allowed';b.title='".dol_escape_js($title)."';";
+			$js .= "var s=b.querySelector('.advtp-credit-amt');if(!s){s=document.createElement('div');s.className='advtp-credit-amt';s.style.cssText='font-size:12px;font-weight:700;margin-top:2px';b.appendChild(s);}";
+			$js .= "s.textContent='".dol_escape_js($amount)."';s.style.display=on?'':'none';})();";
+		}
 
 		// Mode 3 : bouton Description de ligne dans la colonne Qte / Prix / Remise ligne, sous Remise ligne.
 		// La fenetre (js/linedesc.js.php) est chargee au premier clic si les vignettes ne l'ont pas encore chargee.
@@ -1318,7 +2242,12 @@ class ActionsAdvancedTakepos
 			global $conf;
 			$langs->load('advancedtakepos@advancedtakepos');
 			$flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
-			$remain = price(price2num($object->getRemainToPay(), 'MT'), 1, '', 1, -1, -1, $conf->currency);
+			$remainv = $object->getRemainToPay();
+			// Commande + acompte : l'acompte encore a regler s'encaisse avec le ticket (version A), il compte dans le reste du.
+			if ($this->orderDepositEnabled()) {
+				$remainv = AdvtpOrderDeposit::combinedRemain($this->db, $object);
+			}
+			$remain = price(price2num($remainv, 'MT'), 1, '', 1, -1, -1, $conf->currency);
 			$js .= "setTimeout(function(){var lb=".json_encode($langs->transnoentitiesnoconv('TotalTTCShort'), $flags).";";
 			$js .= "jQuery('td.linecolht').each(function(){var l=jQuery(this).find('span.opacitymedium').first();if(!l.length||jQuery.trim(l.text())!==lb){return;}";
 			$js .= "l.text(".json_encode($langs->transnoentitiesnoconv('AdvTakeposTotalRemain'), $flags).").css('white-space','normal');";
@@ -1356,6 +2285,19 @@ class ActionsAdvancedTakepos
 		// traite que les brouillons). Les boutons de ligne sont grises et un clic explique pourquoi.
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_LOCK_PAID_LINES') == 1) {
 			$js .= $this->lockedLinesJs($object);
+		}
+		// Dossiers SAV : contexte de la vente pour la fenetre SAV et le controle au clic sur Payer (js/sav.js.php).
+		if ($this->savEnabled()) {
+			$js .= $this->savCtxJs($object);
+		}
+		// Commande + acompte : acompte en attente sur la vente affichee (bandeau du panier, « Encaisser » detourne vers
+		// la fenetre de reglement ticket + acompte de js/orderdeposit.js.php).
+		if ($this->orderDepositEnabled()) {
+			$js .= $this->orderDepositCtxJs($object);
+		}
+		// Retrait commande : colis charges sur la vente affichee, articles retires et acomptes deduits (js/pickup.js.php).
+		if ($this->pickupEnabled()) {
+			$js .= $this->pickupCtxJs($object);
 		}
 
 		// Ouverture de caisse lancee depuis la caisse : terminal de la session preselectionne et seul propose.
@@ -1412,20 +2354,73 @@ class ActionsAdvancedTakepos
 		}
 		$js .= "}return r;};}";
 
-		// Bon de reliquat cree au reglement par bon d'achat (trigger du module) : son ticket s'ouvre a l'impression
-		// des que TakePOS reaffiche la vente, une seule fois.
+		// Bons a imprimer des que TakePOS reaffiche la vente, une seule fois chacun :
+		// - bon de reliquat cree au reglement par bon d'achat (trigger du module, file $_SESSION['advtp_gv_print']) ;
+		// - bons VENDUS par cette vente (produit bon d'achat, emis par le trigger giftvoucher a la validation,
+		//   fk_facture_emission = la vente), releves a l'affichage qui suit l'encaissement (action=valid) : le trigger de
+		//   ce module passe avant celui de giftvoucher, le bon n'existe pas encore quand il tourne.
+		$gvids = array();
 		if (!empty($_SESSION['advtp_gv_print']) && is_array($_SESSION['advtp_gv_print']) && isModEnabled('giftvoucher')) {
-			$ids = array_map('intval', $_SESSION['advtp_gv_print']);
+			$gvids = array_map('intval', $_SESSION['advtp_gv_print']);
 			unset($_SESSION['advtp_gv_print']);
-			$resql = $this->db->query("SELECT rowid FROM ".MAIN_DB_PREFIX."giftvoucher WHERE rowid IN (".implode(',', $ids).") AND status = 1");
+		}
+		if ($action == 'valid' && getDolGlobalInt('ADVANCEDTAKEPOS_GIFTVOUCHER') == 1 && isModEnabled('giftvoucher') && is_object($object) && !empty($object->id)
+			&& in_array((int) $object->status, array(Facture::STATUS_VALIDATED, Facture::STATUS_CLOSED)) && (int) $object->type == Facture::TYPE_STANDARD
+			&& $this->columnExists(MAIN_DB_PREFIX.'giftvoucher', 'fk_facture_emission')) {
+			$resql = $this->db->query("SELECT rowid FROM ".MAIN_DB_PREFIX."giftvoucher WHERE fk_facture_emission = ".((int) $object->id)." AND status = 1");
+			while ($resql && ($o = $this->db->fetch_object($resql))) {
+				$gvids[] = (int) $o->rowid;
+			}
+		}
+		if ($gvids) {
+			if (!isset($_SESSION['advtp_gv_printed']) || !is_array($_SESSION['advtp_gv_printed'])) {
+				$_SESSION['advtp_gv_printed'] = array();
+			}
+			$gvids = array_values(array_diff(array_unique($gvids), array_keys($_SESSION['advtp_gv_printed'])));
+		}
+		if ($gvids) {
+			$resql = $this->db->query("SELECT rowid FROM ".MAIN_DB_PREFIX."giftvoucher WHERE rowid IN (".implode(',', $gvids).") AND status = 1");
 			$printurl = dol_buildpath('/giftvoucher/giftvoucher_print.php', 1);
 			while ($resql && ($o = $this->db->fetch_object($resql))) {
+				$_SESSION['advtp_gv_printed'][(int) $o->rowid] = dol_now();
 				// Impression directe de la caisse (module takeposdirectprint) si elle sait imprimer une page, sinon
 				// boite d'impression du navigateur dans une colorbox.
 				$url = $printurl."?id=".((int) $o->rowid);
 				$js .= "(function(){var u='".dol_escape_js($url)."';var fb=function(){jQuery.colorbox({href:u,width:'420px',height:'90%',transition:'none',iframe:true});};";
 				$js .= "if(window.TPDP&&typeof TPDP.printUrl==='function'){TPDP.printUrl(u,fb);}else{fb();}})();";
 			}
+		}
+
+		// Solde restant sur le meme bon apres un reglement par bon d'achat (GiftVoucher 1.2.0, GIFTVOUCHER_PARTIAL_USE) :
+		// file posee par le trigger du module ($_SESSION['advtp_gv_left']), annoncee une fois au reaffichage de la caisse,
+		// avec l'impression du bon a la demande (pas de reimpression automatique).
+		if (!empty($_SESSION['advtp_gv_left']) && is_array($_SESSION['advtp_gv_left']) && isModEnabled('giftvoucher')) {
+			global $conf, $user;
+			$langs->load('advancedtakepos@advancedtakepos');
+			$jf = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
+			$canprint = $user->hasRight('giftvoucher', 'read');
+			$printurl = dol_buildpath('/giftvoucher/giftvoucher_print.php', 1);
+			dol_include_once('/giftvoucher/class/giftvoucher.class.php');
+			foreach ($_SESSION['advtp_gv_left'] as $l) {
+				// Reglement bien enregistre (pas annule par un refus plus loin) et solde relu sur le bon.
+				$resp = $this->db->query("SELECT rowid FROM ".MAIN_DB_PREFIX."paiement WHERE rowid = ".((int) $l['pid']));
+				$gv = class_exists('GiftVoucher') ? new GiftVoucher($this->db) : null;
+				if (!$resp || !$this->db->fetch_object($resp) || !$gv || $gv->fetch((int) $l['id']) <= 0 || !method_exists($gv, 'getRemaining')
+					|| (float) $gv->getRemaining() <= 0.004) {
+					continue;
+				}
+				$msg = $langs->transnoentitiesnoconv('AdvTakeposGvLeftAfter', $gv->ref, price((float) $gv->getRemaining(), 0, $langs, 1, -1, 2, $conf->currency));
+				$js .= "(function(){var m=".json_encode($msg, $jf).",u=".json_encode($printurl.'?id='.((int) $l['id']), $jf).";";
+				$js .= "var p=function(){var fb=function(){jQuery.colorbox({href:u,width:'420px',height:'90%',transition:'none',iframe:true});};";
+				$js .= "if(window.TPDP&&typeof TPDP.printUrl==='function'){TPDP.printUrl(u,fb);}else{fb();}};";
+				$js .= "if(window.advtpAlert){window.advtpAlert(m".($canprint ? ",{label:".json_encode($langs->transnoentitiesnoconv('AdvTakeposGvPrint'), $jf).",fn:p}" : "").");}else{window.alert(m);}})();";
+			}
+			unset($_SESSION['advtp_gv_left']);
+		}
+
+		// Ticket vide apres l'encaissement (ADVANCEDTAKEPOS_AFTER_PAY_EMPTY), voir afterPayJs().
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_AFTER_PAY_EMPTY') == 1) {
+			$js .= $this->afterPayJs($action, $object);
 		}
 
 		// Fonction JS de suppression du panier courant (appelee par le bouton ajoute via le hook ActionButtons).
@@ -1439,9 +2434,31 @@ class ActionsAdvancedTakepos
 			$js .= "window.advtpDeleteSale=function(){if(typeof place==='undefined')return;";
 			$js .= "var advtpDoDel=function(){jQuery.getJSON('".$url."?token=".$tok."&place='+encodeURIComponent(place),function(d){";
 			$js .= "if(d&&d.ok){place='0';invoiceid=0;if(typeof ClearSearch==='function'){ClearSearch(false);}jQuery('#idcustomer').val('');if(typeof Refresh==='function'){Refresh();}}";
-			$js .= "else{alert((d&&d.error)?d.error:'Erreur suppression du panier');}});};";
+			$js .= "else{var m=(d&&d.error)?d.error:'Erreur suppression du panier';if(window.advtpAlert){window.advtpAlert(m);}else{window.alert(m);}}});};";
 			// Confirmation via la modale stylee si dispo (pattern vendeur), sinon confirm() natif.
 			$js .= "if(window.advtpConfirm){window.advtpConfirm('".$confirm."',advtpDoDel);}else if(confirm('".$confirm."')){advtpDoDel();}};";
+		}
+
+		// Confirmations natives du coeur remplacees par la modale du module (advtpConfirm, js/editpopup.js.php) : un
+		// confirm() natif fait sortir l'application installee du plein ecran sur les caisses Android (ELO : barres Chrome
+		// et Android visibles le temps du dialogue). « Supprimer la vente » (DeleteSale) et « Nouveau » (New) refont le
+		// meme appel que le coeur (takepos/index.php 24.0.3) apres la modale ; sans modale chargee, la fonction d'origine.
+		if (!empty($parameters['context']) && strpos($parameters['context'], 'takeposinvoice') !== false) {
+			$langs->load('cashdesk');
+			$cdel = dol_escape_js($langs->transnoentitiesnoconv('ConfirmDeletionOfThisPOSSale'));
+			$cdis = dol_escape_js($langs->transnoentitiesnoconv('ConfirmDiscardOfThisPOSSale'));
+			$ctok = newToken();
+			$js .= "if(!window.__advtpNativeConfirms){window.__advtpNativeConfirms=1;";
+			$js .= "if(typeof window.DeleteSale==='function'){var advtpODel=window.DeleteSale;window.DeleteSale=function(){";
+			$js .= "if(typeof place==='undefined')return;if(typeof window.advtpConfirm!=='function'){return advtpODel.apply(this,arguments);}";
+			$js .= "window.advtpConfirm('".$cdel."',function(){jQuery('#poslines').load('invoice.php?action=discardsale&token=".$ctok."&place='+place,function(){";
+			$js .= "place='0';invoiceid=0;if(typeof ClearSearch==='function'){ClearSearch(false);}jQuery('#idcustomer').val('');if(typeof Refresh==='function'){Refresh();}});});};}";
+			$js .= "if(typeof window.New==='function'){var advtpONew=window.New;window.New=function(){";
+			$js .= "var iid=jQuery('#invoiceid').val();if(!iid||typeof window.advtpConfirm!=='function'){return advtpONew.apply(this,arguments);}invoiceid=iid;";
+			$js .= "jQuery.getJSON('".dol_escape_js(DOL_URL_ROOT)."/takepos/ajax/ajax.php?action=getInvoice&token=".$ctok."&id='+encodeURIComponent(iid),function(data){";
+			$js .= "var go=function(){jQuery('#poslines').load('invoice.php?action=delete&token=".$ctok."&place='+place);if(typeof ClearSearch==='function'){ClearSearch(false);}jQuery('#idcustomer').val('');};";
+			$js .= "if(data&&parseInt(data['paye'],10)===1){go();}else{window.advtpConfirm(parseInt(place,10)>0?'".$cdel."':'".$cdis."',go);}});};}";
+			$js .= "}";
 		}
 
 		// La remise deduite du prix de reference est mise en gras, pour la distinguer d'une remise
@@ -1456,7 +2473,7 @@ class ActionsAdvancedTakepos
 			$js .= "jQuery('#poslines tr.posinvoiceline').each(function(){";
 			$js .= "var f=jQuery(this).find('td.advtpppc').attr('data-advtp-auto');";
 			$js .= "var c=this.cells[idx];if(!c)return;";
-			$js .= "c.style.fontWeight=(f==='1')?'bold':'';});};";
+			$js .= "c.style.fontWeight=(f==='1')?'bold':'';var pr=jQuery(this).find('td.advtpppc').attr('data-advtp-promo');if(pr){c.title=pr;}});};";
 			$js .= "window.advtpBoldAuto();";
 		}
 
@@ -1466,7 +2483,7 @@ class ActionsAdvancedTakepos
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_UNIT_PRICE_TTC') == 1) {
 			$js .= "window.advtpPuTtc=function(){var lbl=".json_encode($langs->trans('PriceUHT')).";var nl=".json_encode($langs->trans('PriceUTTC')).";";
 			$js .= "var idx=-1;jQuery('#poslines tr.liste_titre td').each(function(i){var t=jQuery(this).text().trim();if(t===lbl||t===nl){idx=i;jQuery(this).html('<span class=\"opacitymedium small\">'+nl+'</span>');return false;}});";
-			$js .= "if(idx<0){return;}jQuery('#poslines tr.posinvoiceline').each(function(){var v=jQuery(this).find('td.advtpppc').attr('data-advtp-puttc');var c=this.cells[idx];if(c&&v){c.textContent=v;}});};";
+			$js .= "if(idx<0){return;}jQuery('#poslines tr.posinvoiceline').each(function(){var td=jQuery(this).find('td.advtpppc');var v=td.attr('data-advtp-netttc')||td.attr('data-advtp-puttc');var c=this.cells[idx];if(c&&v){c.textContent=v;}});};";
 			$js .= "window.advtpPuTtc();";
 		}
 
@@ -1483,6 +2500,232 @@ class ActionsAdvancedTakepos
 		// invoice.php est charge via jQuery.load() qui execute les <script> inline.
 		$this->resprints = $head."<script>if(window.jQuery){".$js."}</script>";
 		return 0;
+	}
+
+	/**
+	 * Ticket vide apres l'encaissement (ADVANCEDTAKEPOS_AFTER_PAY_EMPTY).
+	 *
+	 * TakePOS laisse la vente reglee a l'ecran jusqu'au prochain article (« Nouveau » la retire), ce qui ressemble a une
+	 * vente en cours. Deux temps, dans le crochet d'en-tete du panier :
+	 * 1) affichage qui suit l'encaissement (action=valid) d'une vente soldee : on garde ses boutons de ticket (ceux du
+	 *    coeur, tels qu'il les a choisis : mode d'impression, ticket cadeau, envoi) puis on recharge le panier vide, comme
+	 *    Refresh() du coeur, avec advtplast=<id> ;
+	 * 2) panier vide recharge : rappel de la vente (montant, reglements, monnaie rendue, boutons gardes), qui disparait au
+	 *    premier article puisque le panier est alors recharge. placeid reprend l'id de la vente reglee, comme l'ecran natif
+	 *    apres encaissement : les boutons de la grille (Imprimer ticket, Envoyer, Changer le paiement) visent cette vente.
+	 *    invoiceid est remis a zero : un Refresh() ne fait plus revenir la vente reglee.
+	 * Factures d'acompte exclues (parcours Commande + acompte).
+	 *
+	 * @param  string       $action Action d'invoice.php
+	 * @param  Facture|null $object Vente affichee par invoice.php
+	 * @return string               JS (vide si rien a faire)
+	 */
+	private function afterPayJs($action, $object)
+	{
+		global $langs, $conf;
+
+		if ($action == 'valid') {
+			if (!is_object($object) || empty($object->id) || (int) $object->type == Facture::TYPE_DEPOSIT
+				|| (int) $object->status != Facture::STATUS_CLOSED || empty($object->paye)) {
+				return '';
+			}
+			$id = (int) $object->id;
+			// setTimeout : apres les scripts d'invoice.php et le rappel de pay.php (fermeture de la fenetre Reglement).
+			$js = "setTimeout(function(){if(typeof place==='undefined'){return;}var bt=[];";
+			$js .= "jQuery('#poslines').find('button,a.button').each(function(){var o=String(jQuery(this).attr('onclick')||''),h=String(jQuery(this).attr('href')||'');";
+			$js .= "if(/^\\s*(PrintByBrowser|PrintBox|PrintByESCPOS|PrintByESCPOSOld|PrintHTMLToSlashPrint|SendTicket)\\(/.test(o)||(this.tagName==='A'&&h.indexOf('document.php')>=0)){";
+			$js .= "var c=jQuery(this).clone();c.removeAttr('id');bt.push(c.prop('outerHTML'));}});";
+			// invoiceid (variable de index.php) garde l'id de la vente reglee apres l'encaissement : chaque Refresh() (touche C,
+			// choix du client, fenetres du module...) la reaffichait. On la remet a zero, comme ClickProduct() du coeur.
+			$js .= "window.advtpLastSale={id:".$id.",btns:bt};invoiceid=0;";
+			$js .= "jQuery('#poslines').load('invoice.php?place='+encodeURIComponent(place)+'&advtplast=".$id."');},0);";
+			return $js;
+		}
+
+		$last = GETPOSTINT('advtplast');
+		if ($last <= 0 || $action != '' || (is_object($object) && !empty($object->id))) {
+			return '';
+		}
+		$term = isset($_SESSION['takeposterminal']) ? (string) $_SESSION['takeposterminal'] : '';
+		$inv = new Facture($this->db);
+		if ($inv->fetch($last) <= 0 || $inv->module_source !== 'takepos' || (string) $inv->pos_source !== $term
+			|| (int) $inv->type == Facture::TYPE_DEPOSIT || (int) $inv->status != Facture::STATUS_CLOSED || empty($inv->paye)) {
+			return '';
+		}
+		$when = !empty($inv->date_validation) ? (int) $inv->date_validation : (int) $inv->date_creation;
+		if ($when > 0 && dol_now() - $when > 12 * 3600) {
+			return '';
+		}
+
+		$langs->loadLangs(array('bills', 'advancedtakepos@advancedtakepos'));
+		$haschange = $this->columnExists(MAIN_DB_PREFIX.'paiement', 'pos_change');
+		$sql = "SELECT cp.code, cp.libelle as label, pf.amount".($haschange ? ", p.pos_change" : "");
+		$sql .= " FROM ".MAIN_DB_PREFIX."paiement_facture as pf";
+		$sql .= " INNER JOIN ".MAIN_DB_PREFIX."paiement as p ON p.rowid = pf.fk_paiement";
+		$sql .= " LEFT JOIN ".MAIN_DB_PREFIX."c_paiement as cp ON cp.id = p.fk_paiement";
+		$sql .= " WHERE pf.fk_facture = ".((int) $inv->id)." ORDER BY p.rowid";
+		$pays = array();
+		$change = 0;
+		$resql = $this->db->query($sql);
+		while ($resql && ($o = $this->db->fetch_object($resql))) {
+			$k = 'PaymentTypeShort'.$o->code;
+			$lab = ($langs->transnoentitiesnoconv($k) != $k) ? $langs->transnoentitiesnoconv($k) : (string) $o->label;
+			$pays[] = dol_escape_htmltag($lab).' '.price((float) $o->amount, 0, $langs, 1, -1, 2, $conf->currency);
+			if ($haschange) {
+				$change += (float) $o->pos_change;
+			}
+		}
+
+		dol_include_once('/advancedtakepos/lib/advancedtakepos_brand.lib.php');
+		$b = advtpBrand();
+		$css = '#advtpLastSale{margin:14px 10px;padding:14px 16px;border:1px solid '.$b['border'].';border-left:5px solid '.$b['accent'].';'
+			.'border-radius:10px;background:#fff;color:#1d2433;font-size:15px;line-height:1.35}'
+			.'#advtpLastSale .h{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;color:'.$b['primary'].';font-size:17px;font-weight:600}'
+			.'#advtpLastSale .h .fa{color:'.$b['accentdark'].'}'
+			.'#advtpLastSale .ref{color:#5a6478;font-size:13px;font-weight:400}'
+			.'#advtpLastSale .amt{margin:6px 0 2px;font-size:26px;font-weight:700}'
+			.'#advtpLastSale .pay{color:#3d4657;font-size:14px}'
+			.'#advtpLastSale .chg{display:inline-block;margin-top:10px;padding:6px 14px;border-radius:8px;background:'.$b['soft'].';color:'.$b['primary'].';font-size:21px;font-weight:700}'
+			.'#advtpLastSale .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}'
+			.'#advtpLastSale .btns:empty{display:none}'
+			.'#advtpLastSale .btns button,#advtpLastSale .btns a.button{min-height:44px;margin:0;padding:8px 16px;border:1px solid '.$b['primary'].';'
+			.'border-radius:8px;background:#fff;color:'.$b['primary'].';font-size:15px;font-weight:600;box-shadow:none;cursor:pointer}'
+			.'#advtpLastSale .btns button:focus-visible,#advtpLastSale .btns a.button:focus-visible{outline:3px solid '.$b['ring'].';outline-offset:1px}';
+		$html = '<div id="advtpLastSale" role="status"><style>'.$css.'</style>'
+			.'<div class="h"><span><span class="fa fa-check-circle"></span> '.dol_escape_htmltag($langs->transnoentitiesnoconv('AdvTakeposLastSalePaid')).'</span>'
+			.'<span class="ref">'.dol_escape_htmltag($inv->ref).'</span></div>'
+			.'<div class="amt">'.price((float) $inv->total_ttc, 0, $langs, 1, -1, 2, $conf->currency).'</div>'
+			.($pays ? '<div class="pay">'.implode(', ', $pays).'</div>' : '')
+			.($change > 0.004 ? '<div class="chg">'.dol_escape_htmltag($langs->transnoentitiesnoconv('AdvTakeposLastSaleChange')).' '.price($change, 0, $langs, 1, -1, 2, $conf->currency).'</div>' : '')
+			.'<div class="btns"></div></div>';
+
+		$id = (int) $inv->id;
+		$js = "setTimeout(function(){placeid=".$id.";invoiceid=0;if(jQuery('#advtpLastSale').length){return;}";
+		$js .= "var w=jQuery(".json_encode($html).");var L=window.advtpLastSale;";
+		$js .= "if(L&&L.id===".$id."&&L.btns){w.find('.btns').html(L.btns.join(''));}";
+		$js .= "var t=jQuery('#poslines #tablelines');if(!t.length){t=jQuery('#poslines table').first();}";
+		$js .= "var p=t.closest('.div-table-responsive-no-min');if(p.length){p.after(w);}else if(t.length){t.after(w);}else{jQuery('#poslines').append(w);}},0);";
+		return $js;
+	}
+
+	/**
+	 * Hook addHtmlHeader (takepos/index.php, dans le <head>) : la grille d'actions reste invisible jusqu'a ce que
+	 * js/posui.js.php l'ait rangee (Encaisser en bas sur deux cases, Suivant, disposition des boutons), pour qu'elle ne
+	 * saute pas au chargement. Filet : visible au bout de 3 s quoi qu'il arrive.
+	 *
+	 * @param  array<string,mixed> $parameters  Parametres
+	 * @param  CommonObject|null   $object      Objet
+	 * @param  string              $action      Action
+	 * @param  HookManager         $hookmanager Gestionnaire
+	 * @return int                              0
+	 */
+	public function addHtmlHeader($parameters, &$object, &$action, $hookmanager)
+	{
+		if (empty($parameters['context']) || strpos($parameters['context'], 'takeposfrontend') === false) {
+			return 0;
+		}
+		$script = isset($_SERVER['PHP_SELF']) ? $_SERVER['PHP_SELF'] : '';
+		if (!preg_match('#/takepos/(index\.php)?$#', $script)) {
+			return 0;
+		}
+		if (!$this->posUiLoaded()) {
+			return 0;
+		}
+		$this->resprints = '<style id="advtp-gridhold">.div3:not([data-advtp-ready]) button.actionbutton{visibility:hidden}</style>'
+			."<script>setTimeout(function(){var h=document.querySelector('.div3');if(h&&!h.getAttribute('data-advtp-ready')){h.setAttribute('data-advtp-ready','0');}},3000);</script>";
+		// Ouverture de caisse : le coeur ouvre d'abord l'etape « Demarrer » (module, terminal, annee, mois, jour) alors que la
+		// caisse et le jour sont connus. ControlCashOpening() part directement sur l'etape suivante (action=start, memes valeurs
+		// que le formulaire du coeur) ; la fenetre reste masquee jusqu'a ce que js/cashclose.js.php l'ait dessinee (4 s au plus).
+		// Ce gestionnaire ready est enregistre dans le <head>, donc avant celui du coeur qui appelle ControlCashOpening().
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_CLOSING_AID') == 1 && getDolGlobalString('TAKEPOS_CONTROL_CASH_OPENING') && !empty($_SESSION['takeposterminal'])) {
+			global $langs;
+			$now = dol_now();
+			$url = DOL_URL_ROOT.'/compta/cashcontrol/cashcontrol_card.php?'.http_build_query(array(
+				'action' => 'start', 'posmodule' => 'takepos', 'posnumber' => (int) $_SESSION['takeposterminal'],
+				'closeyear' => (int) dol_print_date($now, '%Y', 'tzuserrel'), 'closemonth' => (int) dol_print_date($now, '%m', 'tzuserrel'),
+				'closeday' => (int) dol_print_date($now, '%d', 'tzuserrel'), 'contextpage' => 'takepos', 'token' => newToken()));
+			$this->resprints .= '<style id="advtp-ccwait">#colorbox.advtp-cc-wait iframe{visibility:hidden}</style>'
+				.'<script>jQuery(function(){if(typeof window.ControlCashOpening!=="function"){return;}'
+				.'window.ControlCashOpening=function(){var c=jQuery("#colorbox").addClass("advtp-cc-wait");setTimeout(function(){c.removeClass("advtp-cc-wait");},4000);'
+				.'jQuery.colorbox({href:'.json_encode($url).',width:"90%",height:"90%",transition:"none",iframe:"true",title:'.json_encode($langs->transnoentitiesnoconv('NewCashFence'))
+				.',onClosed:function(){c.removeClass("advtp-cc-wait");}});};});</script>';
+		}
+		// Choix du terminal (fenetre ModalTerminal du coeur) : meme facture que les fenetres du module, une tuile par caisse
+		// avec son etat du jour (ouverte depuis, cloturee, a ouvrir) et la caisse en cours cochee. Le gestionnaire ready
+		// passe avant celui du coeur, qui ouvre cette fenetre au chargement quand aucune caisse n'est choisie.
+		if ((getDolGlobalInt('ADVANCEDTAKEPOS_CLOSING_AID') == 1 || getDolGlobalInt('ADVANCEDTAKEPOS_CASH_MOVES') == 1) && getDolGlobalInt('TAKEPOS_NUM_TERMINALS') > 1) {
+			global $langs;
+			$langs->load('advancedtakepos@advancedtakepos');
+			dol_include_once('/advancedtakepos/lib/advancedtakepos_brand.lib.php');
+			$b = advtpBrand();
+			$sea = $b['primary'];
+			$soft = $b['set'] ? $b['soft'] : '#e8f3f7';
+			$css = '#ModalTerminal.modal{background:rgba(16,24,40,.55)}'
+				.'#ModalTerminal .modal-content{width:min(640px,94vw);min-width:0;margin:9vh auto 0;padding:0;border:0;border-radius:14px;background:#fff;'
+				.'box-shadow:0 18px 48px rgba(16,24,40,.28);overflow:hidden;color:#1d2433}'
+				.'#ModalTerminal .modal-header{background:#fff;color:#1d2433;padding:20px 24px 4px;position:relative}'
+				.'#ModalTerminal .modal-header h3{margin:0;padding-right:48px;font-size:21px;font-weight:600;line-height:1.3;color:#1d2433}'
+				.'#ModalTerminal .advtp-tsub{margin:5px 0 0;font-size:14px;color:#5a6478;font-weight:400;max-width:60ch}'
+				.'#ModalTerminal .close{position:absolute;top:12px;right:14px;float:none;width:44px;height:44px;border-radius:50%;display:flex;'
+				.'align-items:center;justify-content:center;font-size:28px;font-weight:400;line-height:1;color:#5a6478}'
+				.'#ModalTerminal .close:hover,#ModalTerminal .close:focus{background:#f3f5f8;color:#1d2433}'
+				.'#ModalTerminal .modal-body{padding:16px 24px 24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:10px}'
+				.'#ModalTerminal .modal-body button.block{display:flex;flex-direction:column;align-items:flex-start;justify-content:center;gap:5px;width:auto;'
+				.'min-height:72px;margin:0;padding:10px 16px;border:1px solid #c5ccd7;border-radius:10px;background:#fff;color:#1d2433;font-size:18px;'
+				.'font-weight:600;text-align:left;box-shadow:none;cursor:pointer}'
+				.'#ModalTerminal .modal-body button.block:hover{border-color:'.$sea.'}'
+				.'#ModalTerminal .modal-body button.block:focus-visible{outline:3px solid '.$b['ring'].';outline-offset:1px}'
+				.'#ModalTerminal button.block .st{font-size:13px;font-weight:400;color:#5a6478;display:inline-flex;align-items:center;gap:7px}'
+				.'#ModalTerminal button.block .st:empty{display:none}'
+				.'#ModalTerminal button.block .st::before{content:"";width:9px;height:9px;border-radius:50%;background:#c5ccd7;flex:none}'
+				.'#ModalTerminal button.block.st-open .st::before{background:#1f7a4a}#ModalTerminal button.block.st-closed .st::before{background:#5a6478}'
+				.'#ModalTerminal button.block.on{border:2px solid '.$sea.';background:'.$soft.';padding:9px 15px}'
+				.'#ModalTerminal button.block.on .nm::before{content:"\2713";color:'.$b['accentdark'].';margin-right:8px;font-size:15px}'
+				.'@media (max-width:480px){#ModalTerminal .modal-content{margin-top:4vh}#ModalTerminal .modal-body{grid-template-columns:1fr}}';
+			$t = array('title' => $langs->transnoentitiesnoconv('AdvTakeposTermSelTitle'), 'hint' => $langs->transnoentitiesnoconv('AdvTakeposTermSelHint'),
+				'current' => $langs->transnoentitiesnoconv('AdvTakeposCCTermCurrent'), 'open' => $langs->transnoentitiesnoconv('AdvTakeposCCTermOpen', '__X__'),
+				'closed' => $langs->transnoentitiesnoconv('AdvTakeposCCTermClosed'), 'todo' => $langs->transnoentitiesnoconv('AdvTakeposCCTermTodo'));
+			$js = 'jQuery(function(){var m=document.getElementById("ModalTerminal");if(!m){return;}'
+				.'var CUR='.((int) (empty($_SESSION['takeposterminal']) ? 0 : $_SESSION['takeposterminal'])).',URL='.json_encode(dol_buildpath('/advancedtakepos/ajax/cashclose.php', 1))
+				.',T='.json_encode($t, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT).';'
+				.'var h=m.querySelector(".modal-header h3");if(h){h.textContent=T.title;var s=document.createElement("p");s.className="advtp-tsub";s.textContent=T.hint;h.parentNode.insertBefore(s,h.nextSibling);}'
+				.'[].forEach.call(m.querySelectorAll(".modal-body button.block"),function(b){var x=/setterminal=(\d+)/.exec(b.getAttribute("onclick")||"");'
+				.'var nm=b.textContent.trim();b.textContent="";b.setAttribute("data-term",x?x[1]:"");var a=document.createElement("span");a.className="nm";a.textContent=nm;'
+				.'var st=document.createElement("span");st.className="st";b.appendChild(a);b.appendChild(st);'
+				.'if(x&&+x[1]===CUR){b.classList.add("on");b.setAttribute("aria-current","true");b.title=T.current;}});'
+				.'function paint(P){if(!P||!P.terminals){return;}P.terminals.forEach(function(t){var b=m.querySelector("button.block[data-term=\""+(+t.n)+"\"]");if(!b){return;}'
+				.'b.classList.remove("st-open","st-closed","st-todo");b.classList.add("st-"+t.state);'
+				.'b.querySelector(".st").textContent=t.state==="open"?T.open.replace("__X__",t.at||""):(t.state==="closed"?T.closed:T.todo);});}'
+				.'function load(){jQuery.getJSON(URL,{cc:"openprefill",term:CUR}).done(paint);}'
+				.'var core=window.ModalBox;if(typeof core==="function"){window.ModalBox=function(id){if(id==="ModalTerminal"){load();}return core.apply(this,arguments);};}'
+				.'});';
+			$this->resprints .= '<style id="advtp-termsel">'.$css.'</style><script>'.$js.'</script>';
+		}
+		return 0;
+	}
+
+	/**
+	 * Changement du mode de paiement d'un ticket propose ? Actif par defaut (ADVANCEDTAKEPOS_PAYMODE_FIX), pour les
+	 * caissiers qui peuvent encaisser (droit de creer des factures, comme takepos/invoice.php).
+	 *
+	 * @return bool
+	 */
+	private function payModeFixEnabled()
+	{
+		global $user;
+		return getDolGlobalInt('ADVANCEDTAKEPOS_PAYMODE_FIX', 1) == 1 && is_object($user) && $user->hasRight('facture', 'creer');
+	}
+
+	/**
+	 * Le script de l'ecran principal (js/posui.js.php) est-il charge ? Meme condition qu'onceJs().
+	 *
+	 * @return bool
+	 */
+	private function posUiLoaded()
+	{
+		return getDolGlobalInt('ADVANCEDTAKEPOS_CLOSING_AID') == 1 || getDolGlobalInt('ADVANCEDTAKEPOS_CASH_MOVES') == 1
+			|| getDolGlobalInt('ADVANCEDTAKEPOS_C_RESETS_LINE') == 1
+			|| (getDolGlobalInt('ADVANCEDTAKEPOS_BRAND_THEME') == 1 && getDolGlobalString('ADVANCEDTAKEPOS_BRAND_PRIMARY') !== '');
 	}
 
 	/**
@@ -1512,12 +2755,47 @@ class ActionsAdvancedTakepos
 				'action' => 'advtpSend();',
 			);
 		}
+		// Mouvements d'especes en journee (apport, prelevement, depense) : fenetre de js/cashclose.js.php.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_CASH_MOVES') == 1) {
+			$buttons[] = array(
+				'title'  => '<span class="fa fa-exchange-alt paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($langs->trans('AdvTakeposCMTitle')).'</div>',
+				'action' => 'if(window.advtpCashMoves){advtpCashMoves();}',
+			);
+		}
+		// Changer le mode de paiement du ticket affiche (encaisse, ou rouvert depuis l'Historique) : js/paymode.js.php.
+		if ($this->payModeFixEnabled()) {
+			$buttons[] = array(
+				'title'  => '<span class="fa fa-random paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($langs->trans('AdvTakeposPmBtn')).'</div>',
+				'action' => 'if(window.advtpPayChangeCurrent){advtpPayChangeCurrent();}',
+			);
+		}
 		// Description (texte libre) de la ligne selectionnee. En mode 3 (pave reduit aux boutons de ligne), le bouton
 		// est place sous Remise ligne par completeTakePosInvoiceHeader : il ne figure pas dans la barre d'actions.
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_DESC_EDIT') == 1 && getDolGlobalInt('ADVANCEDTAKEPOS_INPUT_MODE', 2) != 3) {
 			$buttons[] = array(
 				'title'  => '<span class="fa fa-align-left paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($langs->trans('AdvTakeposLineDesc')).'</div>',
 				'action' => 'if(window.advtpEditDesc){advtpEditDesc();}',
+			);
+		}
+		// Commande + acompte : lignes a commander passees en commande client, acompte encaisse avec le ticket.
+		if ($this->orderDepositEnabled()) {
+			$buttons[] = array(
+				'title'  => '<span class="fa fa-truck-loading paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($langs->trans('AdvTakeposOdBtn')).'</div>',
+				'action' => 'if(window.advtpOrderDeposit){advtpOrderDeposit();}',
+			);
+		}
+		// Retrait commande : colis prepare par la logistique (expedition « Retrait en magasin » en brouillon) remis en caisse.
+		if ($this->pickupEnabled()) {
+			$buttons[] = array(
+				'title'  => '<span class="fa fa-box-open paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($langs->trans('AdvTakeposPuBtn')).'</div>',
+				'action' => 'if(window.advtpPickup){advtpPickup();}',
+			);
+		}
+		// Dossiers SAV (module SAV) : recherche, mise dans le ticket, nouveau depot (js/sav.js.php).
+		if ($this->savEnabled()) {
+			$buttons[] = array(
+				'title'  => '<span class="fa fa-tools paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($langs->trans('AdvTakeposSav')).'</div>',
+				'action' => 'if(window.advtpSav){advtpSav();}',
 			);
 		}
 		if ($this->showDeleteSaleButton($parameters)) {
@@ -1528,10 +2806,133 @@ class ActionsAdvancedTakepos
 				'style'  => 'background-color:#d9534f !important;color:#000 !important;',
 			);
 		}
+		// Bon d'achat (module GiftVoucher, reglement par bon actif) : vendre un bon ou consulter un bon (js/gvscan.js.php).
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_GIFTVOUCHER') == 1 && isModEnabled('giftvoucher') && getDolGlobalInt('GIFTVOUCHER_PRODUCT_ID') > 0) {
+			$buttons[] = array(
+				'title'  => '<span class="fa fa-gift paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($langs->trans('AdvTakeposGvBtn')).'</div>',
+				'action' => 'if(window.advtpGvMenu){advtpGvMenu();}',
+			);
+		}
+		// Boutons ajoutes dans le reglage des boutons (admin/buttons.php), pour la caisse en cours : ouvrir une page ou
+		// afficher un modele sur l'ecran client. Leur place et leur couleur sont appliquees par js/posui.js.php.
+		dol_include_once('/advancedtakepos/lib/advancedtakepos_buttons.lib.php');
+		$layout = advtpButtonsLayout($this->currentTerminal());
+		foreach ($layout['custom'] as $c) {
+			$ic = $c['i'] !== '' ? (strpos($c['i'], 'fa-') === 0 ? 'fa '.$c['i'] : $c['i']) : ($c['t'] === 'display' ? 'fa fa-tv' : 'fa fa-external-link-alt');
+			$buttons[] = array(
+				'title'  => '<span class="'.dol_escape_htmltag($ic).' paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($c['l']).'</div>',
+				'action' => "advtpBtnRun('".$c['id']."');",
+			);
+		}
 		if ($buttons) {
 			$this->results = array($buttons);
 		}
 		return 0;
+	}
+
+	/**
+	 * Commande + acompte en caisse : option active, modules Commandes et Factures actifs, droits du vendeur.
+	 *
+	 * @return bool
+	 */
+	private function orderDepositEnabled()
+	{
+		global $user;
+		dol_include_once('/advancedtakepos/lib/advancedtakepos_orderdeposit.lib.php');
+		return AdvtpOrderDeposit::enabled() && AdvtpOrderDeposit::userCan($user);
+	}
+
+	/**
+	 * Contexte Commande + acompte de la vente affichee, relu a chaque rendu du panier (version A) : pastilles des lignes
+	 * que le stock de la caisse ne couvre pas, lignes de la commande grisees et ligne d'acompte sous le ticket, puis
+	 * ligne « acompte regle » avec l'impression du recu. Rendu par js/orderdeposit.js.php (advtpOdRender).
+	 *
+	 * @param  Facture|null $object Vente affichee
+	 * @return string               JS
+	 */
+	private function orderDepositCtxJs($object)
+	{
+		global $langs;
+		$ctx = array('facid' => 0, 'draft' => 0, 'oos' => array(), 'dep' => null);
+		if (is_object($object) && !empty($object->id)) {
+			$term = isset($_SESSION['takeposterminal']) ? (string) $_SESSION['takeposterminal'] : '';
+			$ctx = AdvtpOrderDeposit::panelCtx($this->db, $langs, $object, $term);
+		}
+		$flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
+		// setTimeout : les lignes du panier sont ecrites par invoice.php apres ce crochet d'en-tete.
+		return "window.advtpOdCtx=".json_encode($ctx, $flags).";setTimeout(function(){if(window.advtpOdRender){window.advtpOdRender();}},0);";
+	}
+
+	/**
+	 * Retrait commande en caisse : option Commande + acompte active, module Expeditions actif, droits du vendeur.
+	 *
+	 * @return bool
+	 */
+	private function pickupEnabled()
+	{
+		global $user;
+		dol_include_once('/advancedtakepos/lib/advancedtakepos_pickup.lib.php');
+		return AdvtpPickup::enabled() && AdvtpPickup::userCan($user);
+	}
+
+	/**
+	 * Contexte Retrait commande de la vente affichee, relu a chaque rendu du panier : colis charges (ligne d'information,
+	 * « Retirer du ticket »), articles retires et lignes d'acompte deduites. Rendu par js/pickup.js.php (advtpPuRender).
+	 *
+	 * @param  Facture|null $object Vente affichee
+	 * @return string               JS
+	 */
+	private function pickupCtxJs($object)
+	{
+		global $langs;
+		$ctx = array('facid' => 0, 'draft' => 0, 'parcels' => array(), 'deducted' => array(), 'picked' => array());
+		if (is_object($object) && !empty($object->id) && (int) $object->type != Facture::TYPE_DEPOSIT) {
+			$ctx = AdvtpPickup::panelCtx($this->db, $langs, $object);
+		}
+		$flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
+		// setTimeout : les lignes du panier sont ecrites par invoice.php apres ce crochet d'en-tete.
+		return "window.advtpPuCtx=".json_encode($ctx, $flags).";setTimeout(function(){if(window.advtpPuRender){window.advtpPuRender();}},0);";
+	}
+
+	/**
+	 * Dossiers SAV en caisse : option active, module SAV actif et droit de lecture des dossiers.
+	 *
+	 * @return bool
+	 */
+	private function savEnabled()
+	{
+		global $user;
+		return getDolGlobalInt('ADVANCEDTAKEPOS_SAV') == 1 && isModEnabled('sav') && is_object($user) && $user->hasRight('sav', 'savdossier', 'read');
+	}
+
+	/**
+	 * Contexte SAV de la vente affichee, relu a chaque rendu du panier (js/sav.js.php s'en sert) : client (0 = client par
+	 * defaut de la caisse), vendeur choisi (takeposvendeur), type de facture et nombre de lignes venues d'un dossier SAV.
+	 * Le nombre de lignes evite d'interroger le module SAV au clic sur Payer quand le ticket n'a rien de SAV.
+	 *
+	 * @param  Facture|null $object Vente affichee
+	 * @return string               JS
+	 */
+	private function savCtxJs($object)
+	{
+		$ctx = array('facid' => 0, 'socid' => 0, 'vendeur' => 0, 'type' => 0, 'sav' => 0);
+		if (is_object($object) && !empty($object->id)) {
+			$ctx['facid'] = (int) $object->id;
+			$ctx['type'] = (int) $object->type;
+			$socid = (int) $object->socid;
+			$ctx['socid'] = ($socid > 0 && $socid != $this->terminalDefaultSocid()) ? $socid : 0;
+			$ctx['vendeur'] = empty($object->array_options['options_fk_vendeur']) ? 0 : (int) $object->array_options['options_fk_vendeur'];
+			if ($this->columnExists(MAIN_DB_PREFIX.'facturedet_extrafields', 'sav_dossierdet')) {
+				$sql = "SELECT COUNT(*) as nb FROM ".MAIN_DB_PREFIX."facturedet as d";
+				$sql .= " INNER JOIN ".MAIN_DB_PREFIX."facturedet_extrafields as e ON e.fk_object = d.rowid";
+				$sql .= " WHERE d.fk_facture = ".((int) $object->id)." AND e.sav_dossierdet > 0";
+				$resql = $this->db->query($sql);
+				if ($resql && ($obj = $this->db->fetch_object($resql))) {
+					$ctx['sav'] = (int) $obj->nb;
+				}
+			}
+		}
+		return "window.advtpSavCtx=".json_encode($ctx).";";
 	}
 
 	/**
@@ -1577,6 +2978,28 @@ class ActionsAdvancedTakepos
 	 */
 	public function TakeposReceipt($parameters, &$object, &$action, $hookmanager)
 	{
+		// Acompte encaisse en caisse (Commande + acompte) : bon de commande sous la ligne d'acompte (articles commandes,
+		// total, reste a payer au retrait, mention du reglage).
+		if (is_object($object) && !empty($object->lines) && (int) $object->type == Facture::TYPE_DEPOSIT && (string) $object->module_source === 'takepos'
+			&& getDolGlobalInt('ADVANCEDTAKEPOS_ORDER_DEPOSIT') == 1) {
+			global $langs;
+			$langs->load('advancedtakepos@advancedtakepos');
+			dol_include_once('/advancedtakepos/lib/advancedtakepos_orderdeposit.lib.php');
+			$block = AdvtpOrderDeposit::receiptBlock($this->db, $langs, $object);
+			if ($block !== '') {
+				$last = end($object->lines);
+				$last->desc = (string) $last->desc.$block;
+			}
+			return 0;
+		}
+		// Retrait commande : ligne de credit d'acompte imprimee « Acompte AC... deduit (commande CO...) » au lieu de (DEPOSIT).
+		if (is_object($object) && !empty($object->lines) && (string) $object->module_source === 'takepos'
+			&& getDolGlobalInt('ADVANCEDTAKEPOS_ORDER_DEPOSIT') == 1) {
+			global $langs;
+			$langs->load('advancedtakepos@advancedtakepos');
+			dol_include_once('/advancedtakepos/lib/advancedtakepos_pickup.lib.php');
+			AdvtpPickup::receiptLabels($this->db, $langs, $object);
+		}
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_RECEIPT_LINE_DESC') != 1 || !is_object($object) || empty($object->lines)) {
 			return 0;
 		}
@@ -1741,7 +3164,13 @@ class ActionsAdvancedTakepos
 	 */
 	public function completePayment($parameters, &$object, &$action, $hookmanager)
 	{
-		if (empty($parameters['context']) || strpos($parameters['context'], 'takepospay') === false || !is_object($object) || empty($object->id)) {
+		if (empty($parameters['context']) || strpos($parameters['context'], 'takepospay') === false) {
+			return 0;
+		}
+		// Fenetre Reglement aux couleurs du magasin (ADVANCEDTAKEPOS_BRAND_THEME), meme disposition que le coeur.
+		$brandcss = $this->payWindowBrandCss();
+		if (!is_object($object) || empty($object->id)) {
+			$this->resprints = $brandcss;
 			return 0;
 		}
 		global $user, $langs, $conf;
@@ -1749,7 +3178,13 @@ class ActionsAdvancedTakepos
 		$cancel = self::checkCancelLastPayment($this->db, $user, $object);
 		$gvcode = self::giftVoucherPaymentCode($this->db);
 		$credit0 = (getDolGlobalInt('ADVANCEDTAKEPOS_CREDIT_HELP') == 1 && self::isDraftCoveredByCredits($object));
-		if (!$confirm && !$cancel['ok'] && $gvcode === '' && !$credit0) {
+		// Commande + acompte (version A) : le ticket porte un acompte a regler, encaisse dans cette meme fenetre.
+		$od = $this->orderDepositEnabled() ? AdvtpOrderDeposit::payCtx($this->db, $object) : null;
+		if ($od) {
+			$credit0 = false;
+		}
+		if (!$confirm && !$cancel['ok'] && $gvcode === '' && !$credit0 && !$od) {
+			$this->resprints = $brandcss;
 			return 0;
 		}
 		$langs->load('advancedtakepos@advancedtakepos');
@@ -1779,8 +3214,27 @@ class ActionsAdvancedTakepos
 			'cancelTitle' => 'AdvTakeposPayCancelTitle', 'cancelHint' => 'AdvTakeposPayCancelHint', 'cancelOk' => 'AdvTakeposPayCancelOk', 'keep' => 'AdvTakeposPayCancelKeep',
 			'gvTitle' => 'AdvTakeposGvTitle', 'gvHint' => 'AdvTakeposGvHint', 'gvValid' => 'AdvTakeposGvValid', 'gvApply' => 'AdvTakeposGvApply',
 			'gvRest' => 'AdvTakeposGvRest', 'gvOk' => 'AdvTakeposGvOk', 'gvForce' => 'AdvTakeposGvForce', 'gvClose' => 'AdvTakeposGvClose',
-			'credit0' => 'AdvTakeposCreditCovered') as $k => $key) {
+			'credit0' => 'AdvTakeposCreditCovered', 'gvRetTitle' => 'AdvTakeposGvRetTitle', 'gvRetText' => 'AdvTakeposGvRetText', 'gvRetOk' => 'AdvTakeposGvRetOk',
+			'gvOrig' => 'AdvTakeposGvOrig', 'gvHolder' => 'AdvTakeposGvHolder', 'gvHolderOk' => 'AdvTakeposGvHolderOk', 'gvLeft' => 'AdvTakeposGvLeft') as $k => $key) {
 			$texts[$k] = $langs->transnoentitiesnoconv($key);
+		}
+		// Duree de validite des bons de type « avoir » du module GiftVoucher (6 mois par defaut).
+		$texts['gvRetText'] = $langs->transnoentitiesnoconv('AdvTakeposGvRetText', getDolGlobalInt('GIFTVOUCHER_VALIDITY_MONTHS_CREDIT', 6));
+		// Commande + acompte : total et reste du de la fenetre = ticket + acompte ; textes des deux parts.
+		if ($od) {
+			$od['ep'] = dol_buildpath('/advancedtakepos/ajax/orderdeposit.php', 1);
+			$od['inv'] = DOL_URL_ROOT.'/takepos/invoice.php';
+			$od['place'] = GETPOST('place', 'aZ09');
+			$od['remain'] = (float) price2num($od['tRemain'] + $od['dRemain'], 'MT');
+			$data['od'] = $od;
+			$data['odpayments'] = self::invoicePayments($this->db, (int) $od['depid']);
+			$data['remain'] = $od['remain'];
+			$data['total'] = (float) price2num($od['tTotal'] + $od['dTotal'], 'MT');
+			foreach (array('odSplit' => 'AdvTakeposOdPaySplit', 'odSplitEmpty' => 'AdvTakeposOdPaySplitEmpty', 'odForTicket' => 'AdvTakeposOdForTicket',
+				'odForDeposit' => 'AdvTakeposOdForDeposit', 'odWorking' => 'AdvTakeposOdWorking', 'odErrRetry' => 'AdvTakeposOdErrPayAgain') as $k => $key) {
+				// Marqueurs __1__.. : sans parametre, trans() remplace les %s par une chaine vide.
+				$texts[$k] = $langs->transnoentitiesnoconv($key, '__1__', '__2__', '__3__');
+			}
 		}
 		$flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
 
@@ -1837,10 +3291,13 @@ class ActionsAdvancedTakepos
 		$(this).prop('disabled', true);
 		cb();
 	});
+	// Reglements deja enregistres a montrer : ceux du ticket, plus ceux de l'acompte quand il s'encaisse ici (D.odpayments).
+	// L'annulation du dernier reglement (D.cancel) ne porte, elle, que sur le ticket (D.payments).
+	var shown = D.payments.concat(D.odpayments || []);
 	function compo() {
-		if (!D.payments.length) { return ''; }
+		if (!shown.length) { return ''; }
 		var h = '<table><tr><th colspan="2">' + esc(T.already) + '</th></tr>';
-		$.each(D.payments, function (i, p) {
+		$.each(shown, function (i, p) {
 			h += '<tr><td>' + esc(p.label) + ' <span class="opacitymedium">' + esc(p.time) + '</span></td><td class="r">' + fmt(p.amount) + '</td></tr>';
 		});
 		return h + '</table>';
@@ -1852,9 +3309,9 @@ class ActionsAdvancedTakepos
 		return t !== '' ? t : code;
 	}
 	// Composition visible dans la fenetre de reglement elle-meme.
-	if (D.payments.length) {
+	if (shown.length) {
 		var line = [];
-		$.each(D.payments, function (i, p) { line.push(esc(p.label) + ' ' + fmt(p.amount)); });
+		$.each(shown, function (i, p) { line.push(esc(p.label) + ' ' + fmt(p.amount)); });
 		var block = '<div class="paymentbordline center advtpPayCompo"><span class="takepospay colorwhite">' + esc(T.already) + ' : ' + line.join(' + ') + '</span></div>';
 		var anchor = $('.paymentbordlinereceived').first();
 		if (anchor.length) { anchor.before(block); }
@@ -1868,7 +3325,7 @@ class ActionsAdvancedTakepos
 			+ '<div id="advtpGvRes" style="margin-top:10px;min-height:3em;"></div>';
 		function arm() {
 			if (!last) { return; }
-			$.post(D.gv.url, {action: 'arm', token: D.token, facid: D.facid, code: last.ref, force: (last.state === 'expired' ? 1 : 0)}, function (r) {
+			$.post(D.gv.url, {action: 'arm', token: D.token, facid: D.facid, code: last.ref, force: (last.state === 'expired' ? 1 : 0), holder_ok: (last.holder_block ? 1 : 0)}, function (r) {
 				if (r && r.ok) {
 					close();
 					$('#change1').val(r.apply);
@@ -1894,16 +3351,24 @@ class ActionsAdvancedTakepos
 					$('#advtpGvRes').html('<div class="advtpPayRemain">' + esc(r && (r.message || r.error) ? (r.message || r.error) : 'Error') + '</div>');
 				} else if (r.state === 'valid' || (r.state === 'expired' && r.canforce)) {
 					last = r;
-					var html = '<div><b>' + esc(r.ref) + '</b> : ' + fmt(r.amount) + (r.validity ? ' &mdash; ' + esc(T.gvValid) + ' ' + esc(r.validity) : '') + '</div>';
+					// Solde du bon (GiftVoucher 1.2.0) ; valeur d'origine si le bon a deja servi en partie.
+					var bal = (typeof r.balance === 'number') ? r.balance : r.amount;
+					var html = '<div><b>' + esc(r.ref) + '</b> : ' + fmt(bal) + (r.partial ? ' (' + esc(T.gvOrig) + ' ' + fmt(r.amount) + ')' : '')
+						+ (r.validity ? ' &mdash; ' + esc(T.gvValid) + ' ' + esc(r.validity) : '') + '</div>';
+					if (r.holder_name) { html += '<div>' + esc(T.gvHolder) + ' : <b>' + esc(r.holder_name) + '</b></div>'; }
 					if (r.state === 'expired') { html += '<div class="advtpPayRemain">' + esc(r.message) + '</div>'; }
+					// Bon nominatif presente pour un autre client : a la discretion du vendeur.
+					if (r.other_holder) { html += '<div class="advtpPayRemain">' + esc(r.holder_msg) + '</div>'; }
 					html += '<div class="advtpPayBig">' + esc(T.gvApply) + ' : ' + fmt(r.apply) + '</div>';
+					var after = (r.remain - r.apply > 0.004) ? '<div class="advtpPayRemain">' + esc(T.remainAfter) + ' : <b>' + fmt(r.remain - r.apply) + '</b></div>' : '<div class="advtpPayDone">' + esc(T.paidAfter) + '</div>';
 					html += (r.rest > 0.004) ? '<div class="advtpPayChange">' + esc(T.gvRest) + ' : <b>' + fmt(r.rest) + '</b></div>'
-						: ((r.remain - r.apply > 0.004) ? '<div class="advtpPayRemain">' + esc(T.remainAfter) + ' : <b>' + fmt(r.remain - r.apply) + '</b></div>' : '<div class="advtpPayDone">' + esc(T.paidAfter) + '</div>');
+						: ((r.left > 0.004) ? '<div class="advtpPayChange">' + esc(T.gvLeft) + ' : <b>' + fmt(r.left) + '</b></div>' + after : after);
 					$('#advtpGvRes').html(html);
 					pending = arm;
-					$('#advtpPayGo').text(r.state === 'expired' ? T.gvForce : T.gvOk).prop('disabled', false).show();
+					$('#advtpPayGo').text(r.holder_block ? T.gvHolderOk : (r.state === 'expired' ? T.gvForce : T.gvOk)).prop('disabled', false).show();
 				} else {
-					$('#advtpGvRes').html('<div><b>' + esc(r.ref) + '</b> : ' + fmt(r.amount) + '</div><div class="advtpPayRemain">' + esc(r.message || '') + '</div>');
+					var bal2 = (r.state !== 'used' && typeof r.balance === 'number') ? r.balance : r.amount;
+					$('#advtpGvRes').html('<div><b>' + esc(r.ref) + '</b> : ' + fmt(bal2) + '</div><div class="advtpPayRemain">' + esc(r.message || '') + '</div>');
 				}
 				$('#advtpGvCode').val('').focus();
 			}).fail(function () { $('#advtpGvRes').html('<div class="advtpPayRemain">Error</div>'); });
@@ -1913,10 +3378,123 @@ class ActionsAdvancedTakepos
 		$('#advtpGvCode').on('keydown', function (e) { if (e.keyCode === 13) { e.preventDefault(); clearTimeout(timer); check(); } })
 			.on('input', function () { clearTimeout(timer); if ($.trim($(this).val()).length >= 6) { timer = setTimeout(check, 500); } }).focus();
 	}
+	// Bon de retour : remboursement d'un avoir de caisse en bon d'achat de type « avoir » (6 mois), cree et imprime au
+	// reglement par le trigger du module (ajax/giftvoucher.php, action retarm, garde le remboursement en session).
+	function retDialog(orig) {
+		var amt = Math.abs(D.remain);
+		var h = '<div class="advtpPayTitle">' + esc(T.gvRetTitle) + '</div>' + compo() + '<div class="advtpPayBig">' + fmt(amt) + '</div>'
+			+ '<div>' + esc(T.gvRetText) + '</div><div id="advtpGvRetErr"></div>';
+		ask(h, T.gvRetOk, 'advtpPayOk', function () {
+			$.post(D.gv.url, {action: 'retarm', token: D.token, facid: D.facid}, function (r) {
+				if (r && r.ok) {
+					close();
+					orig(D.gv.code);
+				} else {
+					$('#advtpGvRetErr').html('<div class="advtpPayRemain">' + esc((r && r.error) ? r.error : 'Error') + '</div>');
+				}
+			}, 'json').fail(function () { $('#advtpGvRetErr').html('<div class="advtpPayRemain">Error</div>'); });
+		});
+	}
+	// Commande + acompte (version A) : le ticket porte un acompte a regler. Il s'encaisse ICI, dans la fenetre du coeur :
+	// total et reste du = ticket + acompte, recu et rendu calcules sur ce total ; chaque montant va d'abord au ticket, puis
+	// a l'acompte, par takepos/invoice.php (action valid), comme le Validate du coeur. Installe AVANT la confirmation
+	// ci-dessous, qui l'appelle (orig). La commande et l'acompte sont valides juste avant le premier reglement.
+	var odSplit = null;
+	if (D.od && typeof window.Validate === 'function') {
+		(function (O) {
+			function r2(n) { return Math.round(n * 100) / 100; }
+			function tr(k) { var s = T[k] || k; for (var i = 1; i < arguments.length; i++) { s = s.split('__' + i + '__').join(String(arguments[i])); } return s; }
+			function pj(n) { return (typeof pricejs === 'function') ? pricejs(n, 'MT') : esc(fmt(n)); }
+			var R = r2(O.remain), tR = O.tlines > 0 ? r2(O.tRemain) : 0, dR = r2(O.dRemain), busy = false;
+			// Affichage : total combine, parts, reste du quand une partie est deja reglee.
+			$('#totaldisplay').html(pj(r2(O.tTotal + O.dTotal)));
+			var tl = $('.paymentbordlinetotal').first();
+			var part = O.tlines > 0 ? tr('odSplit', fmt(O.tTotal), fmt(O.dTotal), O.orderref) : tr('odSplitEmpty', fmt(O.dTotal), O.orderref);
+			tl.after('<div class="paymentbordline center advtpOdSplit"><span class="takepospay colorwhite" id="advtpOdSplitTxt">' + esc($.trim(part.replace(/\s+/g, ' '))) + '</span></div>');
+			if (Math.abs(R - r2(O.tTotal + O.dTotal)) > 0.004) {
+				if (!$('#remaintopaydisplay').length) {
+					$('.advtpOdSplit').after('<div class="paymentbordline paymentbordlineremain center"><span class="takepospay colorwhite">' + esc(T.remain) + ' : <span id="remaintopaydisplay" class="colorwhite"></span></span></div>');
+				}
+				$('#remaintopaydisplay').html(pj(R));
+			}
+			// Recu / rendu sur le reste combine (le addreceived du coeur compare au seul total du ticket).
+			window.addreceived = function (price) {
+				if (typeof received === 'string') { received += String(price); } else { received += parseFloat(price); }
+				var r = parseFloat(received) || 0, ch = r2(r - R);
+				$('.change1').html(pj(r)); $('.change1').val(r);
+				if (ch > 0) {
+					$('.change2').html(pj(ch)); $('.change2').val(ch);
+					$('.change1').removeClass('colorred').addClass('colorgreen'); $('.change2').removeClass('colorwhite').addClass('colorred');
+				} else {
+					$('.change2').html(pj(0)); $('.change2').val(0);
+					$('.change2').removeClass('colorred').addClass('colorwhite');
+					if (Math.abs(ch) < 0.005) { $('.change1').removeClass('colorred').addClass('colorgreen'); } else { $('.change1').removeClass('colorgreen').addClass('colorred'); }
+				}
+				return true;
+			};
+			// Repartition d'un montant : ticket d'abord, acompte ensuite ; rendu sur les especes seulement. Le bon d'achat et le
+			// differe ne servent que le ticket (le bon est rattache au reglement du ticket par le trigger du module).
+			function split(payment, amount) {
+				if (amount <= 0) { amount = R; }
+				if (payment !== 'LIQ' && amount > R) { amount = R; }
+				var tonly = (payment === 'delayed') || (D.gv && payment === D.gv.code);
+				var tp = r2(Math.min(amount, tR)), dp = tonly ? 0 : r2(Math.min(amount - tp, dR));
+				return { amount: r2(amount), tp: tp, dp: dp, change: payment === 'LIQ' ? r2(Math.max(0, amount - tp - dp)) : 0 };
+			}
+			odSplit = function (payment, amt) {
+				var s = split(payment, amt), h = '';
+				if (s.tp > 0) { h += '<div>' + esc(T.odForTicket) + ' : <b>' + fmt(s.tp) + '</b></div>'; }
+				if (s.dp > 0) { h += '<div>' + esc(T.odForDeposit) + ' : <b>' + fmt(s.dp) + '</b></div>'; }
+				return h;
+			};
+			function coreError(html) {
+				try {
+					var doc = new DOMParser().parseFromString(String(html || ''), 'text/html'), out = [];
+					doc.querySelectorAll('div.error, div.jnotify-error').forEach(function (n) { var t = $.trim(n.textContent || ''); if (t && out.indexOf(t) < 0) { out.push(t); } });
+					return out.join(' ');
+				} catch (e) { return ''; }
+			}
+			window.Validate = function (payment) {
+				if (busy) { return true; }
+				busy = true;
+				var s = split(payment, parseFloat($('#change1').val()) || 0);
+				$('#advtpOdSplitTxt').text(T.odWorking);
+				var fail = function (m) { alert(O.needConfirm ? tr('odErrRetry', m) : m); location.reload(); };
+				var confirmStep = function (next) {
+					if (!O.needConfirm) { next(); return; }
+					$.post(O.ep, { action: 'confirm', token: D.token, place: O.place, invoiceid: O.ticketid }, function (r) {
+						if (r && r.ok) { next(); } else { busy = false; alert((r && r.error) ? r.error : 'Error'); location.reload(); }
+					}, 'json').fail(function (x) { busy = false; alert('Error ' + x.status); location.reload(); });
+				};
+				var call = function (invoiceid, amt, excess, next) {
+					$.get(O.inv, { place: O.place, action: 'valid', token: D.token, pay: payment, amount: amt.toFixed(2), excess: excess.toFixed(2),
+						invoiceid: invoiceid, accountid: $('#selectaccountid').val() || '' })
+						.done(function (html) { var e = coreError(html); if (e) { fail(e); return; } next(); })
+						.fail(function (x) { fail('Error ' + x.status); });
+				};
+				var done = function () {
+					// Tout est regle (ou differe) : le panier montre le ticket regle (ou l'acompte si tout etait commande), avec
+					// la ligne « acompte regle » ; sinon la fenetre se rouvre sur le reste. L'action history d'invoice.php lit placeid.
+					if (payment !== 'delayed' && r2(R - s.tp - s.dp) > 0.004) { location.reload(); return; }
+					var showid = O.tlines > 0 ? O.ticketid : O.depid;
+					parent.$('#poslines').load(O.inv + '?place=' + encodeURIComponent(O.place) + '&action=history&placeid=' + showid, function () {
+						parent.$('#invoiceid').val('');
+						parent.$.colorbox.close();
+					});
+				};
+				confirmStep(function () {
+					var after = function () { if (s.dp <= 0) { done(); return; } call(O.depid, s.dp, s.change, done); };
+					if (O.tlines > 0 && (O.tstatus === 0 || s.tp > 0)) { call(O.ticketid, s.tp, s.dp > 0 ? 0 : s.change, after); } else { after(); }
+				});
+				return true;
+			};
+		})(D.od);
+	}
 	if ((D.confirm || D.gv) && typeof window.Validate === 'function') {
 		var orig = window.Validate;
 		window.Validate = function (payment) {
-			if (D.gv && payment === D.gv.code) { gvDialog(orig); return true; }
+			// Avoir (remboursement) : le mode Bon d'achat cree un bon de retour au lieu d'en consommer un.
+			if (D.gv && payment === D.gv.code) { if (D.type === 2) { retDialog(orig); } else { gvDialog(orig); } return true; }
 			if (!D.confirm) { return orig(payment); }
 			var remain = Math.abs(D.remain);
 			var rec = parseFloat($('#change1').val()) || 0;
@@ -1931,6 +3509,8 @@ class ActionsAdvancedTakepos
 				var after = Math.round((remain - amt) * 100) / 100;
 				h = '<div class="advtpPayTitle">' + esc(D.type === 2 ? T.titleRefund : T.title) + '</div>' + compo();
 				h += '<div class="advtpPayBig">' + esc(modeLabel(payment)) + ' : ' + fmt(amt) + '</div>';
+				// Commande + acompte : part du ticket et part de l'acompte.
+				if (odSplit) { h += odSplit(payment, amt); }
 				if (change > 0 && payment === 'LIQ') { h += '<div class="advtpPayChange">' + esc(T.change) + ' : <b>' + fmt(change) + '</b></div>'; }
 				h += (after > 0.004) ? '<div class="advtpPayRemain">' + esc(T.remainAfter) + ' : <b>' + fmt(after) + '</b></div>' : '<div class="advtpPayDone">' + esc(T.paidAfter) + '</div>';
 			}
@@ -1958,10 +3538,77 @@ class ActionsAdvancedTakepos
 			}, T.keep);
 		};
 	}
+	// Bon d'achat scanne dans l'ecran de vente puis « Encaisser avec ce bon » (js/gvscan.js.php) : la fenetre du bon
+	// s'ouvre d'elle-meme, le code deja saisi et verifie.
+	if (D.gv) {
+		var pend = null;
+		try { pend = (window.parent && window.parent !== window) ? window.parent.advtpGvPending : null; if (pend) { window.parent.advtpGvPending = null; } } catch (e) { pend = null; }
+		if (pend) {
+			setTimeout(function () {
+				window.Validate(D.gv.code);
+				setTimeout(function () { $('#advtpGvCode').val(pend).trigger($.Event('keydown', {keyCode: 13})); }, 60);
+			}, 150);
+		}
+	}
 })
 JS;
-		$this->resprints = '<script>'.$js.'('.json_encode($data, $flags).', '.json_encode($texts, $flags).');</script>';
+		$this->resprints = $brandcss.'<script>'.$js.'('.json_encode($data, $flags).', '.json_encode($texts, $flags).');</script>';
 		return 0;
+	}
+
+	/**
+	 * Fenetre Reglement de TakePOS (takepos/pay.php) aux couleurs du magasin, comme l'ecran de vente
+	 * (ADVANCEDTAKEPOS_BRAND_THEME). Disposition et fonctionnement du coeur inchanges : seules les couleurs, les
+	 * bordures et les polices changent (box-sizing pour que les bordures ne decalent pas la grille).
+	 * - total dans la couleur principale, reste du dans l'accent, recu et rendu sur fond blanc ;
+	 * - pave numerique dans la teinte secondaire, comme le pave de l'ecran de vente ;
+	 * - especes, carte et cheque en couleur pleine (accent) : ce sont eux qui terminent la vente ; les autres modes
+	 *   au trait de la couleur principale, comme les touches de ligne ;
+	 * - touche C neutre, fermeture en rouge doux ; fenetres de confirmation du module dans les memes couleurs.
+	 *
+	 * @return string Balise style, ou chaine vide sans couleurs de marque
+	 */
+	private function payWindowBrandCss()
+	{
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_BRAND_THEME') != 1 || getDolGlobalString('ADVANCEDTAKEPOS_BRAND_PRIMARY') === '') {
+			return '';
+		}
+		dol_include_once('/advancedtakepos/lib/advancedtakepos_brand.lib.php');
+		$b = advtpBrand();
+		// Especes, carte, cheque : boutons du coeur reperes par leur action (onclick="Validate('LIQ')"...).
+		$mainsel = array();
+		$mainicon = array();
+		foreach (array('LIQ', 'CB', 'CHQ') as $code) {
+			// Meme poids que la regle des autres modes (classe + deux :not) plus l'attribut : celle-ci l'emporte.
+			$mainsel[] = 'body button.calcbutton2[onclick="Validate(\''.$code.'\')"]:not(.poscolordelete):not(.poscolorblue)';
+			$mainicon[] = 'body button.calcbutton2[onclick="Validate(\''.$code.'\')"]:not(.poscolordelete) .fa';
+		}
+		$css = 'body{background:'.$b['soft'].' !important;}';
+		// Bandeaux du haut : total, reste du, recu, rendu.
+		$css .= 'div.paymentbordline{background:#fff !important;border:1px solid '.$b['border'].' !important;box-sizing:border-box;}';
+		$css .= 'div.paymentbordline .takepospay,div.paymentbordline .colorwhite{color:'.$b['primary'].' !important;}';
+		$css .= 'div.paymentbordline .colorred{color:#b3261e !important;font-weight:700;}div.paymentbordline .colorgreen{color:#1d7d47 !important;font-weight:700;}';
+		$css .= 'div.paymentbordline.paymentbordlinetotal{background:'.$b['primary'].' !important;border-color:'.$b['primary'].' !important;}';
+		$css .= 'div.paymentbordlinetotal .takepospay,div.paymentbordlinetotal .colorwhite{color:'.$b['onprimary'].' !important;font-weight:700;}';
+		$css .= 'div.paymentbordline.paymentbordlineremain{background:'.$b['accent'].' !important;border-color:'.$b['accentdark'].' !important;}';
+		$css .= 'div.paymentbordlineremain .takepospay,div.paymentbordlineremain .colorwhite{color:'.$b['onaccent'].' !important;font-weight:700;}';
+		// Touches : bordure incluse dans la taille du coeur (pas de decalage), coins arrondis.
+		$css .= 'button.calcbutton,button.calcbutton2,button.calcbutton3{box-sizing:border-box !important;border-radius:8px !important;}';
+		$css .= 'body button.calcbutton:not(.poscolorblue){background:'.$b['secondary'].' !important;color:#fff !important;border:1px solid '.$b['secondary'].' !important;}';
+		$css .= 'body button.calcbutton2:not(.poscolordelete):not(.poscolorblue),body button.calcbutton3:not(.poscolordelete):not(.poscolorblue){background:#fff !important;color:'.$b['primary'].' !important;border:2px solid '.$b['primary'].' !important;font-size:11pt !important;}';
+		$css .= 'body button.calcbutton2 .fa,body button.calcbutton2 .fas,body button.calcbutton3 .fa{color:'.$b['accentdark'].' !important;}';
+		$css .= 'body button.calcbutton2:not(.poscolordelete):active,body button.calcbutton2.clicked{background:'.$b['primary'].' !important;color:'.$b['onprimary'].' !important;}';
+		$css .= implode(',', $mainsel).'{background:'.$b['accent'].' !important;color:'.$b['onaccent'].' !important;border:2px solid '.$b['accentdark'].' !important;font-size:12pt !important;}';
+		$css .= implode(',', $mainicon).'{color:'.$b['onaccent'].' !important;}';
+		// Touches C et fermeture : aussi en calcbutton3 (disposition du coeur quand la derniere colonne est pleine).
+		$css .= 'body button.calcbutton.poscolorblue,body button.calcbutton2.poscolorblue,body button.calcbutton3.poscolorblue{background:'.$b['soft'].' !important;color:'.$b['primary'].' !important;border:1px solid '.$b['border'].' !important;}';
+		$css .= 'body button.calcbutton2.poscolordelete,body button.calcbutton.poscolordelete,body button.calcbutton3.poscolordelete{background:#fdecea !important;color:#b3261e !important;border:1px solid #f1bdb8 !important;}';
+		$css .= 'body button.calcbutton2.poscolordelete *,body button.calcbutton3.poscolordelete *{color:#b3261e !important;}';
+		// Fenetres du module dans la fenetre Reglement (confirmation, bon d'achat, annulation).
+		$css .= '#advtpPayOv .advtpPayOk{background:'.$b['primary'].' !important;color:'.$b['onprimary'].' !important;}';
+		$css .= '#advtpPayOv .advtpPayNo{background:#fff !important;color:'.$b['primary'].' !important;border:1px solid '.$b['border'].' !important;}';
+		$css .= '#advtpPayOv .advtpPayCard{color:'.$b['primary'].';}';
+		return '<style id="advtp-paybrand">'.$css.'</style>';
 	}
 
 	/**
@@ -2292,13 +3939,25 @@ JS;
 			$state = 'closed';
 			$label = $langs->transnoentitiesnoconv('AdvTakeposCashStatusClosed');
 			$title = $langs->transnoentitiesnoconv('AdvTakeposCashStatusClosedHelp');
-			$onclick = 'CloseCashFence('.$rowid.');';
+			// Fiche de la cloture (Rouvrir, Imprimer) : pas CloseCashFence(), qui ouvre le formulaire de cloture.
+			$onclick = 'advtpCashView('.$rowid.');';
 			$icon = 'fa-lock';
 		}
 		$flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
 		// Place apres le bloc du terminal, pas dans ce bloc : le lien du terminal y flotte et le badge se calait en haut
 		// de la barre. Hors du bloc, il est centre dans la barre comme les autres elements.
-		$js = "(function(){var th=jQuery('a.topnav-terminalhour').first();if(!th.length){return;}";
+		// Pastille recalculee quand une fenetre du controle de caisse (ouverture, cloture, fiche, rapport) se ferme : la
+		// cloture et la reouverture se font dans la fenetre, sans nouveau rendu du panier.
+		$js = "if(!window.__advtpCashRefresh){window.__advtpCashRefresh=1;";
+		$js .= "jQuery(document).on('cbox_complete',function(){window.__advtpCashBox=/cashcontrol/.test(jQuery('#colorbox iframe').attr('src')||'');});";
+		$js .= "jQuery(document).on('cbox_closed',function(){if(window.__advtpCashBox){window.__advtpCashBox=false;window.__advtpCashReload=1;if(typeof Refresh==='function'){Refresh();}}});";
+		$js .= "window.advtpCashView=function(id){jQuery.colorbox({href:".json_encode(DOL_URL_ROOT.'/compta/cashcontrol/cashcontrol_card.php?contextpage=takepos&id=')."+parseInt(id,10),width:'90%',height:'90%',transition:'none',iframe:'true'});};}";
+		// Etat different de celui du chargement de la page, fenetre fermee : la page est rechargee, car les boutons d'action
+		// (Rapport, Cloturer la caisse) sont generes au chargement selon l'etat de la caisse.
+		$js .= "if(window.__advtpCashState0===undefined){window.__advtpCashState0='".$state."';}";
+		$js .= "else if(window.__advtpCashReload&&window.__advtpCashState0!=='".$state."'){window.__advtpCashReload=0;location.reload();}";
+		$js .= "window.__advtpCashReload=0;";
+		$js .= "(function(){var th=jQuery('a.topnav-terminalhour').first();if(!th.length){return;}";
 		$js .= "var b=jQuery('#advtpCashState');if(!b.length){b=jQuery('<span id=\"advtpCashState\" class=\"advtp-cashstate\" role=\"button\"></span>');var hb=th.parent('.inline-block');(hb.length?hb:th).after(b);}";
 		$js .= "b.attr('class','advtp-cashstate advtp-cashstate-".$state."').attr('title',".json_encode($title, $flags).").empty()";
 		$js .= ".append(jQuery('<span class=\"fa ".$icon."\"></span>'),jQuery('<span></span>').text(".json_encode($label, $flags)."));";
@@ -2332,6 +3991,31 @@ JS;
 		$js .= "var ov=document.getElementById('advtpLockBox');if(!ov){jQuery('body').append('<div id=\"advtpLockBox\" class=\"advtp-overlay\"><div class=\"advtp-card\"><div id=\"advtpLockTxt\" style=\"font-size:1.15em;margin-bottom:14px;\"></div><button type=\"button\" class=\"advtp-num advtp-ok\" id=\"advtpLockOk\">OK</button></div></div>');";
 		$js .= "jQuery(document).on('click','#advtpLockOk,#advtpLockBox',function(ev){if(ev.target===this){jQuery('#advtpLockBox').hide();}});}";
 		$js .= "jQuery('#advtpLockTxt').text(window.advtpLockedMsg);jQuery('#advtpLockBox').css('display','flex');},true);}";
+		// Clic sur un PRODUIT (vignette, pas une categorie) pendant qu'une vente reglee est affichee : le coeur refuse l'ajout en
+		// silence et reaffiche la vente reglee. Fenetre d'explication, avec « Nouvelle vente avec cet article » : meme appel
+		// que New() du coeur pour une vente payee (invoice.php?action=delete&place=...), puis le clic d'origine sur ce produit.
+		if ($locked) {
+			$addmsg = $langs->transnoentitiesnoconv('AdvTakeposLockedAdd', $object->ref);
+			$js .= "window.advtpLockedAddMsg=".json_encode($addmsg, $flags).";";
+		}
+		$langs->load('advancedtakepos@advancedtakepos');
+		$js .= "window.advtpLockedNewLbl=".json_encode($langs->transnoentitiesnoconv('AdvTakeposLockedNew'), $flags).";";
+		// « Fermer » (cle du module) et non 'Close' du coeur, traduit « Cloturer » : ambigu en caisse (cloture de caisse).
+		$js .= "window.advtpLockedCloseLbl=".json_encode($langs->transnoentitiesnoconv('AdvTakeposPuClose'), $flags).";";
+		$js .= "window.advtpLockedTok=".json_encode(currentToken(), $flags).";";
+		$js .= "if(!window.advtpLockClick&&typeof window.ClickProduct==='function'){window.advtpLockClick=1;var advtpOrigCP=window.ClickProduct;";
+		$js .= "window.ClickProduct=function(position){var a=arguments,self=this;";
+		$js .= "var iscat=jQuery('#prodiv'+position).data('iscat')==1;";
+		$js .= "if(!window.advtpLocked||iscat){return advtpOrigCP.apply(self,a);}";
+		$js .= "if(!document.getElementById('advtpLockAdd')){jQuery('body').append('<div id=\"advtpLockAdd\" class=\"advtp-overlay\"><div class=\"advtp-card\"><div id=\"advtpLockAddTxt\" style=\"font-size:1.15em;margin-bottom:14px;\"></div>'";
+		$js .= "+'<button type=\"button\" class=\"advtp-num advtp-ok\" id=\"advtpLockAddNew\"></button><button type=\"button\" class=\"advtp-num\" id=\"advtpLockAddClose\"></button></div></div>');";
+		$js .= "jQuery(document).on('click','#advtpLockAddClose,#advtpLockAdd',function(ev){if(ev.target===this){jQuery('#advtpLockAdd').hide();}});}";
+		$js .= "jQuery('#advtpLockAddTxt').text(window.advtpLockedAddMsg||window.advtpLockedMsg);jQuery('#advtpLockAddNew').text(window.advtpLockedNewLbl);jQuery('#advtpLockAddClose').text(window.advtpLockedCloseLbl);";
+		// invoiceid (global du coeur) remis a 0 : sinon un Refresh() suivant ramenerait la vente reglee (cf. d4045ff).
+		$js .= "jQuery('#advtpLockAddNew').off('click').on('click',function(){jQuery('#advtpLockAdd').hide();window.invoiceid=0;";
+		$js .= "jQuery('#poslines').load('invoice.php?action=delete&token='+encodeURIComponent(window.advtpLockedTok)+'&place='+encodeURIComponent((typeof place!=='undefined')?place:0),function(){";
+		$js .= "jQuery('#idcustomer').val('');if(typeof ClearSearch==='function'){ClearSearch(false);}window.advtpLocked=false;advtpOrigCP.apply(self,a);});});";
+		$js .= "jQuery('#advtpLockAdd').css('display','flex');};}";
 		return $js;
 	}
 
@@ -2503,6 +4187,22 @@ JS;
 	private function buildCss()
 	{
 		$css = '';
+		// Hauteur de l'ecran de caisse : le coeur additionne un en-tete d'au moins 52 px, une rangee haute de 45 % - 50 px
+		// avec 9 px de marge interne, et une rangee basse de 55 % : 11 px de trop, rognes en bas (bas des vignettes coupe,
+		// en plein ecran comme hors plein ecran). La rangee haute retire donc 61 px (52 + 9) : tout tient dans la fenetre.
+		$css .= '@media screen and (min-width:768px){body .row1withhead{height:calc(45% - 61px);}}';
+		// Libelles des vignettes : un mot long (ACCESSOIRES, Historique_Kezia) passe a la ligne au lieu d'etre coupe a droite
+		// quand les vignettes sont etroites (ecran plus dense, fenetre reduite).
+		$css .= '.div4 .wrapper .description,.div5 .wrapper2 .description{overflow-wrap:anywhere;hyphens:auto;}';
+		// Boutons d'action (Historique, Produit non predefini...) : le coeur leur donne 12 px de marge tout autour, et le
+		// texte (icone + 2 lignes) debordait par le bas des que la case descendait sous 60 px (ELO hors plein ecran), et
+		// « Produit/service » par la droite dans une case etroite. Le contenu reste centre ; si ca ne suffit pas,
+		// js/posui.js.php met l'icone a cote du texte puis reduit la police.
+		$css .= '@media screen and (min-width:768px){.div3 button.actionbutton:not(.advtp-pay){padding:3px 4px;}}';
+		$css .= '.div3 button.actionbutton .trunc{overflow-wrap:anywhere;}';
+		$css .= '.div2 button.advtp-fit1 .trunc,.div3 button.advtp-fit1 .trunc{display:inline;}';
+		$css .= '.div2 button.advtp-fit2,.div3 button.advtp-fit2{font-size:.88em !important;line-height:1.1 !important;}';
+		$css .= '.div2 button.advtp-fit3,.div3 button.advtp-fit3{font-size:.78em !important;line-height:1.05 !important;}';
 		// Badge stock : coin haut-gauche, 2 lignes (local / total), compact, borne a 45% : jamais de chevauchement.
 		// Polices ALIGNEES sur celles du prix : ligne 1 (local) = taille du prix de vente ; ligne 2 (total) = taille du prix public.
 		// Badge stock ALIGNE sur le prix (2em) : ligne 1 (local) = 2em comme le prix de vente ; ligne 2 (total)
@@ -2549,6 +4249,51 @@ JS;
 			$css .= '#customerandsales #customer:hover,#customerandsales #contact:hover{filter:brightness(1.1);}';
 		}
 		$css .= '.advtp-promoline{white-space:normal;line-height:1.15;font-weight:bold;}';
+		// Description des lignes repliee : lien sous le nom du produit, description depliee en dessous.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_DESC_FOLD') == 1) {
+			$css .= '#poslines .advtp-ldesc-tg{display:inline-block;box-sizing:border-box;margin-left:6px;width:20px;height:20px;line-height:17px;text-align:center;border-radius:50%;border:1.5px solid var(--advtp-cellline,#1976d2);font-size:11px;font-weight:700;color:var(--advtp-cellline,#1976d2);cursor:pointer;user-select:none;vertical-align:1px;}';
+			$css .= '#poslines .advtp-ldesc-tg:hover{background:rgba(25,118,210,.12);}';
+			$css .= '#poslines .advtp-ldesc-tg.advtp-ldesc-on{background:var(--advtp-cellline,#1976d2);color:#fff;}';
+			$css .= '#poslines .advtp-ldesc{margin-top:4px;}#poslines .advtp-ldesc[hidden]{display:none !important;}';
+		}
+		// Lignes modifiables au clic : cellules reperables au survol, saisie dans la cellule.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_CLICK_EDIT') == 1) {
+			$css .= '#poslines td.advtp-cell{cursor:text;}';
+			$css .= '#poslines td.advtp-cell:hover{box-shadow:inset 0 -2px 0 var(--advtp-cellline,#1976d2);background:rgba(25,118,210,.07);}';
+			$css .= '#poslines td.advtp-celldesc{cursor:pointer;position:relative;padding-right:30px !important;}';
+			$css .= '#poslines .advtp-descbtn{position:absolute;top:50%;transform:translateY(-50%);right:6px;padding:4px;border-radius:4px;color:var(--advtp-cellline,#1976d2);opacity:.55;cursor:pointer;font-size:.95em;}';
+			$css .= '#poslines .advtp-descbtn:hover{opacity:1;background:rgba(25,118,210,.1);}';
+			$css .= '#poslines td.advtp-celledit{padding:2px !important;}';
+			$css .= '#poslines input.advtp-cellinp{width:100%;min-width:64px;box-sizing:border-box;font:inherit;font-weight:700;text-align:right;padding:5px 8px !important;border:2px solid var(--advtp-cellline,#1976d2) !important;border-radius:5px !important;background:#fff !important;color:#000;outline:none;box-shadow:0 0 0 3px rgba(33,150,243,.3) !important;}';
+		}
+		// Tri des produits : bouton a droite du fil d'Ariane (sinon en haut de la zone produits), fenetre de choix.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_PRODUCT_SORT') == 1) {
+			$css .= '.advtp-hassort{position:relative;}.advtp-hassort > .advtp-crumb{padding-right:190px;}';
+			$css .= '.advtp-sortbtn{position:absolute;top:4px;right:6px;z-index:6;box-sizing:border-box;max-width:180px;height:26px;padding:0 10px;border:1px solid rgba(255,255,255,.55);border-radius:13px;background:transparent;color:var(--colortextbackhmenu);font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;}';
+			$css .= '.advtp-sortbtn:not(.advtp-sortbtn-crumb){background:var(--colorbackhmenu1);}';
+			$css .= '.advtp-sortbtn.advtp-sort-on{background:#fff;color:var(--colorbackhmenu1);border-color:#fff;}';
+			$css .= '.advtp-sortcard{max-width:400px;}.advtp-sortlist{display:grid;grid-template-columns:1fr 1fr;gap:8px;}';
+			$css .= '.advtp-sortopt{padding:14px 10px;font-size:1.05em;border:1px solid #ccc;border-radius:8px;background:#f4f4f4;color:#222;cursor:pointer;}';
+			$css .= '.advtp-sortopt.advtp-sortopt-on{background:var(--colorbackhmenu1);color:#fff;border-color:var(--colorbackhmenu1);font-weight:700;}';
+		}
+		// Selection de plusieurs lignes : lignes cochees (contour et coche de la couleur de la caisse), bandeau au-dessus
+		// des lignes, touches sans objet grisees, nombre de lignes sur Remise ligne et la corbeille.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_MULTISELECT') == 1) {
+			$css .= '#poslines tr.posinvoiceline{-webkit-touch-callout:none;}';
+			$css .= 'body.advtp-msel-on #poslines tr.posinvoiceline{cursor:pointer;user-select:none;}';
+			// Cadre dessine dans chaque cellule (un contour de ligne passe sous la cellule du nom, en position relative).
+			$css .= '#poslines tr.posinvoiceline.advtp-msel > td{box-shadow:inset 0 2px 0 var(--advtp-cellline,#1976d2),inset 0 -2px 0 var(--advtp-cellline,#1976d2) !important;}';
+			$css .= '#poslines tr.posinvoiceline.advtp-msel > td:first-child{box-shadow:inset 3px 0 0 var(--advtp-cellline,#1976d2),inset 0 2px 0 var(--advtp-cellline,#1976d2),inset 0 -2px 0 var(--advtp-cellline,#1976d2) !important;}';
+			$css .= '#poslines tr.posinvoiceline.advtp-msel > td:last-child{box-shadow:inset -2px 0 0 var(--advtp-cellline,#1976d2),inset 0 2px 0 var(--advtp-cellline,#1976d2),inset 0 -2px 0 var(--advtp-cellline,#1976d2) !important;}';
+			$css .= '#poslines tr.posinvoiceline.advtp-msel > td{background-image:linear-gradient(rgba(25,118,210,.14),rgba(25,118,210,.14)) !important;}';
+			$css .= '#poslines tr.posinvoiceline.advtp-msel > td:first-child::before{content:"✓";display:inline-block;width:18px;height:18px;line-height:18px;margin-right:6px;border-radius:50%;background:var(--advtp-cellline,#1976d2);color:#fff;font-size:12px;font-weight:700;text-align:center;vertical-align:1px;}';
+			$css .= '.advtp-mselbar{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin:0 0 6px;padding:6px 8px 6px 12px;border-radius:6px;background:var(--advtp-cellline,#1976d2);color:#fff;font-weight:700;}';
+			$css .= '.advtp-mselbar-hint{flex:1;font-weight:400;font-size:.9em;opacity:.85;}';
+			$css .= '.advtp-mselbar-x{border:0;border-radius:14px;padding:5px 12px;background:#fff;color:var(--advtp-cellline,#1976d2);font-weight:700;cursor:pointer;}';
+			$css .= 'body.advtp-msel-multi #qty,body.advtp-msel-multi #price,body.advtp-msel-multi #advtpDescBtn{opacity:.3;filter:grayscale(1);cursor:not-allowed;}';
+			$css .= 'body.advtp-msel-multi #reduction[data-advtp-n]::after,body.advtp-msel-multi #delete[data-advtp-n]::after{content:attr(data-advtp-n);display:inline-block;box-sizing:border-box;min-width:20px;height:20px;line-height:20px;margin-left:8px;padding:0 5px;border-radius:10px;background:#fff;color:var(--advtp-cellline,#1976d2);font-size:12px;font-weight:700;vertical-align:2px;}';
+			$css .= 'body.advtp-msel-busy #poslines{opacity:.55;pointer-events:none;}';
+		}
 		// (Masquage Devise + elargissement dynamique de la zone client : geres en JS dans completeTakePosInvoiceHeader,
 		//  car on doit MESURER la largeur liberee par les champs masques avant de la reporter sur la zone client.)
 		// Niveau de prix dans la barre de titre : couleur claire du menu (le bandeau est sombre) sinon invisible.
@@ -2570,13 +4315,29 @@ JS;
 		// qui occupe la vignette et ne laisse au libelle qu une bande de 2 lignes en bas. On masque l image et
 		// le libelle occupe toute la vignette, centre, sur ADVANCEDTAKEPOS_TILE_LINES lignes (4 par defaut),
 		// sous les badges stock et prix. Desktop et tablette : en disposition etroite la vignette est une ligne.
+		// Avec ADVANCEDTAKEPOS_TILES_PHOTOS, seules les vignettes sans photo restent en texte : celles qui ont une photo
+		// (classe advtp-hasimg, voir onceJs) la montrent, en plein cadre pour une categorie (bannieres du site recadrees),
+		// entiere au-dessus du libelle pour un produit ; libelle en bandeau de 2 lignes en bas.
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_TILES_NO_IMAGE') == 1) {
 			$lines = getDolGlobalInt('ADVANCEDTAKEPOS_TILE_LINES', 4);
+			$nh = (getDolGlobalInt('ADVANCEDTAKEPOS_TILES_PHOTOS') == 1) ? ':not(.advtp-hasimg)' : '';
 			$css .= '@media screen and (min-width:768px){';
-			$css .= '.div4 .wrapper .imgwrapper,.div5 .wrapper2 .imgwrapper{display:none !important;}';
-			$css .= '.div4 .wrapper .description,.div5 .wrapper2 .description{top:0;bottom:0;display:flex;align-items:center;justify-content:center;padding:2.6em 4px 4px;box-sizing:border-box;background:none;}';
-			$css .= '.div4 .wrapper .description{padding-top:4px;}';
-			$css .= '.div4 .description_content,.div5 .description_content{-webkit-line-clamp:'.$lines.';line-height:1.2;font-weight:bold;}';
+			$css .= '.div4 .wrapper'.$nh.' .imgwrapper,.div5 .wrapper2'.$nh.' .imgwrapper{display:none !important;}';
+			$css .= '.div4 .wrapper'.$nh.' .description,.div5 .wrapper2'.$nh.' .description{top:0;bottom:0;display:flex;align-items:center;justify-content:center;padding:2.6em 4px 4px;box-sizing:border-box;background:none;}';
+			$css .= '.div4 .wrapper'.$nh.' .description{padding-top:4px;}';
+			$css .= '.div4 .wrapper'.$nh.' .description_content,.div5 .wrapper2'.$nh.' .description_content{-webkit-line-clamp:'.$lines.';line-height:1.2;font-weight:bold;}';
+			if ($nh) {
+				$css .= '.div4 .wrapper.advtp-hasimg,.div5 .wrapper2.advtp-hasimg{overflow:hidden;}';
+				$css .= '.div4 .wrapper.advtp-hasimg .imgwrapper,.div5 .wrapper2.advtp-hasimg[data-iscat="1"] .imgwrapper{display:block !important;position:absolute;inset:0;width:100%;height:100%;max-width:none;max-height:none;object-fit:cover;}';
+				$css .= '.div5 .wrapper2.advtp-hasimg[data-iscat="0"] .imgwrapper{display:block !important;position:absolute;left:4px;right:4px;top:2.4em;bottom:3.1em;width:calc(100% - 8px);height:auto;max-width:none;max-height:none;object-fit:contain;}';
+				$css .= '.div4 .wrapper.advtp-hasimg .description,.div5 .wrapper2.advtp-hasimg .description{top:auto;bottom:0;display:block;padding:3px 4px;box-sizing:border-box;background:rgba(255,255,255,.93);z-index:2;}';
+				// Vignette peinte a la couleur de sa categorie : le bandeau garde cette couleur (et le contraste du texte).
+				$css .= '.advtp-catcol.advtp-hasimg .description{background:inherit;}';
+				$css .= '.div4 .wrapper.advtp-hasimg .description_content,.div5 .wrapper2.advtp-hasimg .description_content{-webkit-line-clamp:2;line-height:1.2;font-weight:bold;}';
+				$css .= '.div5 .wrapper2.advtp-hasimg .productprice,.div5 .wrapper2.advtp-hasimg .productstock{z-index:5;}';
+				// Place de l'icone fiche produit (advtp-pinfo, en bas a droite) dans le bandeau.
+				$css .= '.div5 .wrapper2.advtp-hasimg[data-iscat="0"] .description{padding-right:24px;}';
+			}
 			$css .= '}';
 		}
 		// Boutons d'action compacts : 3 colonnes a la largeur d'une touche du pave (8,5% ecran chacune),
@@ -2707,6 +4468,55 @@ JS;
 				$css .= '.advtp-sinfo:hover{background:rgba(255,255,255,.28);}';
 				$css .= '@media screen and (max-width:1024px){.advtp-sinfo{width:26px;height:26px;line-height:24px;font-size:0.85em;}}';
 			}
+		}
+		// Libelles des boutons d'action sur deux lignes au lieu d'etre coupes (« Produit/service non… »).
+		$css .= '.div3 button.actionbutton .trunc{white-space:normal;overflow:hidden;text-overflow:clip;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.2;}';
+		// Touche C : sous-titre (js/posui.js.php).
+		$css .= '.advtp-ck{display:block;line-height:1.1;}.advtp-cs{display:block;font-size:11px;font-weight:600;opacity:.85;margin-top:3px;}';
+		// Couleurs de marque du magasin (ADVANCEDTAKEPOS_BRAND_THEME). Une seule action en couleur pleine : Encaisser (accent,
+		// deux cases, reste du). Touches de ligne au trait de la couleur principale, boutons d'action sur le fond clair,
+		// touche C neutre, bandeau en couleur principale. Supprimer la vente et la poubelle en rouge doux. Couleurs des
+		// categories et etats de la caisse inchanges.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_BRAND_THEME') == 1 && getDolGlobalString('ADVANCEDTAKEPOS_BRAND_PRIMARY') !== '') {
+			dol_include_once('/advancedtakepos/lib/advancedtakepos_brand.lib.php');
+			$b = advtpBrand();
+			$css .= ':root{--advtp-cellline:'.$b['primary'].';}';
+			$css .= '.header,.header #topnav{background:'.$b['primary'].' !important;background-color:'.$b['primary'].' !important;}';
+			$css .= '.div3 button.actionbutton{background:'.$b['soft'].' !important;color:'.$b['primary'].' !important;border:1px solid '.$b['border'].' !important;}';
+			$css .= '.div3 button.actionbutton:not([style*=d9534f]) .fa,.div3 button.actionbutton:not([style*=d9534f]) .fas{color:'.$b['accentdark'].' !important;}';
+			// Encaisser : seule action en couleur pleine, deux cases en bas a droite, reste du en gros.
+			$css .= '.div3 button.actionbutton.advtp-pay{width:calc(66.66% - 2px) !important;background:'.$b['accent'].' !important;color:'.$b['onaccent'].' !important;border:1px solid '.$b['accentdark'].' !important;padding:8px 12px !important;}';
+			$css .= '.div3 button.actionbutton.advtp-pay .far,.div3 button.actionbutton.advtp-pay .fa{color:'.$b['onaccent'].' !important;}';
+			$css .= '.advtp-pay-l{display:block;font-size:16px;font-weight:700;}';
+			$css .= '.advtp-pay-amt{display:block;font-size:26px;font-weight:800;margin-top:4px;font-variant-numeric:tabular-nums;white-space:nowrap;}';
+			$css .= '.advtp-pay-empty .advtp-pay-amt{display:none;}';
+			// Derniere rangee libre : Encaisser sur toute la largeur, libelle et montant cote a cote.
+			$css .= '.div3 button.actionbutton.advtp-pay.advtp-pay-wide{width:calc(100% - 2px) !important;display:inline-flex;align-items:center;justify-content:center;gap:16px;}';
+			$css .= '.advtp-pay-wide .advtp-pay-l{font-size:18px;}.advtp-pay-wide .advtp-pay-amt{margin-top:0;font-size:28px;}';
+			$css .= '.div3 button.actionbutton.advtp-danger{background:#fdecea !important;color:#b3261e !important;border:1px solid #f1bdb8 !important;}';
+			$css .= '.div3 button.actionbutton.advtp-danger .fa,.div3 button.actionbutton.advtp-danger .fas{color:#b3261e !important;}';
+			$css .= '.div3 button.actionbutton.advtp-nav{background:#fff !important;border:1px dashed '.$b['secondary'].' !important;color:'.$b['primary'].' !important;font-weight:600;}';
+			$css .= '.div3 button.actionbutton.advtp-nav .fa{color:'.$b['primary'].' !important;font-size:1.2em;vertical-align:-1px;}';
+			$css .= '.div3 button.advtp-gap{visibility:hidden !important;}';
+			// Touches de ligne : au trait (elles servent souvent mais ne terminent pas la vente) ; pleines quand actives.
+			if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_KEYS_SOLID') == 1) {
+				// Touches de ligne en couleur pleine (choix du magasin) ; la touche active passe dans l'accent.
+				$css .= 'body .div2 button.calcbutton2:not(.poscolordelete){background:'.$b['primary'].' !important;color:'.$b['onprimary'].' !important;border:2px solid '.$b['primary'].' !important;}';
+				$css .= 'body .div2 button.calcbutton2.clicked:not(.poscolordelete){background:'.$b['accent'].' !important;color:'.$b['onaccent'].' !important;border-color:'.$b['accentdark'].' !important;}';
+			} else {
+				$css .= 'body .div2 button.calcbutton2:not(.poscolordelete){background:#fff !important;color:'.$b['primary'].' !important;border:2px solid '.$b['primary'].' !important;}';
+				$css .= 'body .div2 button.calcbutton2.clicked:not(.poscolordelete){background:'.$b['primary'].' !important;color:'.$b['onprimary'].' !important;}';
+			}
+			$css .= '.calcbutton:not(.poscolorblue){background:'.$b['secondary'].' !important;color:#fff !important;}';
+			// Selecteurs renforces : certains themes de TakePOS imposent button.calcbutton.poscolorblue { ... !important }.
+			$css .= 'body .div2 button.calcbutton.poscolorblue{background:'.$b['soft'].' !important;background-color:'.$b['soft'].' !important;color:'.$b['primary'].' !important;border:1px solid '.$b['border'].' !important;}';
+			$css .= 'body .div2 button.calcbutton2.poscolordelete{background:#fdecea !important;background-color:#fdecea !important;color:#b3261e !important;border:1px solid #f1bdb8 !important;}';
+			$css .= 'body .div2 button.calcbutton2.poscolordelete *{color:#b3261e !important;}';
+			$css .= '.div4 .wrapper.advtp-catactive{box-shadow:inset 0 0 0 3px '.$b['accent'].' !important;}';
+			// Fenetres de saisie du module (Qte, Prix, Remise, confirmations) aux couleurs du magasin.
+			$css .= '.advtp-num{background:#fff;border-color:'.$b['border'].';color:'.$b['primary'].';}';
+			$css .= '.advtp-num.advtp-ok{background:'.$b['primary'].';color:'.$b['onprimary'].';border-color:'.$b['primary'].';font-weight:700;}';
+			$css .= '.advtp-display{border-color:'.$b['border'].';color:'.$b['primary'].';}';
 		}
 		return $css;
 	}

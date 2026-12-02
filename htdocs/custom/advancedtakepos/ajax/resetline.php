@@ -150,8 +150,15 @@ if (empty($reshook) && !empty($hookmanager->resArray)) {
 	$newline = $hookmanager->resArray;
 }
 
+// Promotion datee : la ligne revient a son etat d'ajout sans trace de promotion. Le rendu du ticket qui suit
+// (requalification de completeTakePosInvoiceHeader) repose la promotion en cours, s'il y en a une.
+$lineoptions = is_array($theline->array_options) ? $theline->array_options : array();
+if (array_key_exists('options_promotions_ref', $lineoptions) || array_key_exists('options_promotions_rate', $lineoptions)) {
+	$lineoptions['options_promotions_ref'] = '';
+	$lineoptions['options_promotions_rate'] = '';
+}
 $pu = ($price_base_type == 'TTC') ? $newline['price_ttc'] : $newline['price'];
-$result = $invoice->updateline($theline->id, $newline['description'], $pu, 1, (float) $newline['remise_percent'], $theline->date_start, $theline->date_end, $newline['tva_tx'], $newline['localtax1_tx'], $newline['localtax2_tx'], $price_base_type, $theline->info_bits, $theline->product_type, $theline->fk_parent_line, 0, $theline->fk_fournprice, $theline->pa_ht, $theline->label, $theline->special_code, $theline->array_options, $theline->situation_percent, $theline->fk_unit);
+$result = $invoice->updateline($theline->id, $newline['description'], $pu, 1, (float) $newline['remise_percent'], $theline->date_start, $theline->date_end, $newline['tva_tx'], $newline['localtax1_tx'], $newline['localtax2_tx'], $price_base_type, $theline->info_bits, $theline->product_type, $theline->fk_parent_line, 0, $theline->fk_fournprice, $theline->pa_ht, $theline->label, $theline->special_code, $lineoptions, $theline->situation_percent, $theline->fk_unit);
 if ($result > 0) {
 	$out['ok'] = true;
 } else {
