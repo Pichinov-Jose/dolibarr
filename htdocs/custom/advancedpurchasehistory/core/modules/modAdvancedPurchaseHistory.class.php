@@ -46,11 +46,14 @@ class modAdvancedPurchaseHistory extends DolibarrModules
 		$this->descriptionlong = 'Merges the supplier price log, supplier invoices, supplier orders and receptions of a product, with a purchase price chart per supplier.';
 		$this->editor_name = 'Pichinov';
 		$this->editor_url = 'https://www.pichinov.com';
-		$this->version = '1.0.0';
+		$this->version = '1.1.0';
 		$this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
 		$this->picto = 'fa-history';
 
-		$this->module_parts = array();
+		// pricesuppliercard: the rate of a purchase price in the company currency is locked to 1
+		$this->module_parts = array(
+			'hooks' => array('pricesuppliercard'),
+		);
 		$this->dirs = array();
 		$this->config_page_url = array();
 		$this->langfiles = array('advancedpurchasehistory@advancedpurchasehistory');
