@@ -132,6 +132,11 @@
 		if (labels.linecolcostprice && !labels.linecoluht) {
 			labels.linecoluht = labels.linecolcostprice;
 		}
+		// Validated shipment (expedition/card.php 24.0.3): the title of the shipped quantity is linecolqtyshipped,
+		// its cells keep linecolqtytoship
+		if (labels.linecolqtyshipped && !labels.linecolqtytoship) {
+			labels.linecolqtytoship = labels.linecolqtyshipped;
+		}
 		Array.prototype.forEach.call(table.rows, function (tr) {
 			if (tr.classList.contains('liste_titre')) {
 				return;
@@ -302,21 +307,69 @@
 		var mark = null;
 		try { mark = window.sessionStorage.getItem(REFOCUS_KEY); } catch (e) { mark = null; }
 		if (mark === null) {
+			// Draft reception opened on a small screen (DT50): the cursor waits in the product search, so the first
+			// scan needs no tap. No scroll: the header stays in view, the scan then goes to the quantity of the line.
+			// Not while an action is running (line edited, confirmation, date or header field edited).
+			if (small() && PAGE && PAGE.key === 'reception' && !/[?&]action=/.test(window.location.search)) {
+				focusProductSearch(row, false);
+			}
 			return;
 		}
 		try { window.sessionStorage.removeItem(REFOCUS_KEY); } catch (e) { /* private mode */ }
 		if (mark !== cardKey() || !small()) {
 			return;
 		}
-		// The ajax search field when there is one, otherwise the product list; after the select2/autocomplete setup
+		focusProductSearch(row, true);
+	}
+
+	/* The ajax search field when there is one, otherwise the product list; after the select2/autocomplete setup.
+	   Nothing is taken from a field the user already went to. */
+	function focusProductSearch(row, scroll) {
 		setTimeout(function () {
+			var active = document.activeElement;
+			if (!scroll && active && active !== document.body && active !== document.documentElement) {
+				return;
+			}
 			var target = row.querySelector('input[id^="search_idprod"]') || row.querySelector('select[name^="idprod"]') || row.querySelector('input[name="qty"]');
 			if (!target) {
 				return;
 			}
-			row.scrollIntoView({block: 'start'});
+			if (scroll) {
+				row.scrollIntoView({block: 'start'});
+			}
 			try { target.focus({preventScroll: true}); } catch (e) { target.focus(); }
 		}, 300);
+	}
+
+	/*
+	 * Receptions on small screens (DT50):
+	 * - a date field opens the calendar when touched, without the keyboard (Dolibarr opens its calendar from the
+	 *   small icon only, and the Android keyboard covered the field);
+	 * - the quantity fields (add and edit line, creation from an order) open the numeric keypad.
+	 */
+	function bindReceptionInputs() {
+		if (!small() || !PAGE || PAGE.key !== 'reception') {
+			return;
+		}
+		Array.prototype.forEach.call(document.querySelectorAll('input[name="qty"], input[name^="qtyl"]'), function (input) {
+			if ((input.type === 'text' || input.type === '') && !input.hasAttribute('inputmode')) {
+				input.setAttribute('inputmode', 'decimal');
+			}
+		});
+		// Before the focus (pointerdown), so the keyboard does not open; calendars set up after this script included
+		document.addEventListener('pointerdown', function (event) {
+			var input = event.target;
+			if (input && input.tagName === 'INPUT' && input.classList.contains('hasDatepicker')) {
+				input.setAttribute('inputmode', 'none');
+			}
+		}, true);
+		document.addEventListener('click', function (event) {
+			var input = event.target;
+			if (!input || input.tagName !== 'INPUT' || !input.classList.contains('hasDatepicker') || input.disabled || !window.jQuery) {
+				return;
+			}
+			try { window.jQuery(input).datepicker('show'); } catch (e) { /* no calendar */ }
+		});
 	}
 
 	/* Popups that hold a page (product creation, supplier prices): full screen */
@@ -901,6 +954,7 @@
 			body.classList.add('rm-shared');
 		}
 		bindFullscreenDialogs();
+		bindReceptionInputs();
 		if (PAGE.doc && PAGE.type === 'card') {
 			markCreateRow();
 			if (shared) {

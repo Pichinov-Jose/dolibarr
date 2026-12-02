@@ -1,5 +1,13 @@
 # ChangeLog — Pichinov Réception mobile
 
+## 1.3.2 (2026-12-02)
+- Réceptions sous 600 px (DT50, retours de Philippe du 02/12) : toucher un champ date ouvre le calendrier sans le
+  clavier (le clavier Android recouvrait le champ « Date de réception ») ; à l'ouverture d'une réception en brouillon,
+  le curseur attend dans la recherche produit (premier scan sans toucher l'écran, sans défilement) ; les champs de
+  quantité ouvrent le pavé numérique.
+- Expédition validée : la quantité expédiée reprend son libellé (titre linecolqtyshipped, cellules linecolqtytoship
+  dans expedition/card.php 24.0.3).
+
 ## 1.2.0 (2026-11-26)
 - Les six objets natifs sous 600 px, une session par objet : produit (fiche, modification, liste, prix, prix d'achat,
   stock, statistiques, onglets), commande client, commande fournisseur (dont la réception des produits dispatch.php),
