@@ -1033,6 +1033,25 @@ class ToolApiBridge extends McpTool
 						'fk_user_assign' => "Rowid of the user to assign it to, 'me' for yourself, or 0 to unassign."
 					]
 				],
+				'delete' => [
+					'suffix' => 'delete',
+					'description' => "Delete a support ticket for good, whatever its status: its linked contacts, links and extra fields go with it. Give 'id' (rowid, or its ref, e.g. TS2401-0001). The user confirms before anything is written.",
+					'write' => [
+						'kind' => 'delete',
+						'preview' => 'AIPreviewDelete',
+						'object' => 'Ticket',
+						'label' => 'ticket',
+						'target' => 'id',
+						'lookup' => 'ref',
+						// A ticket is not an accounting document: it can be
+						// deleted at any status, like the card allows it.
+						'any_status' => true,
+						'right' => ['ticket', 'delete'],
+					],
+					'params' => [
+						'id' => "The ticket: rowid, or its ref (e.g. TS2401-0001)."
+					]
+				],
 				'index' => [
 					// track_id stays out of list results on purpose: it is the
 					// bearer credential of the public ticket interface, and api_tickets_get
@@ -1106,32 +1125,7 @@ class ToolApiBridge extends McpTool
 					'description' => "One task with its project, planned workload, progress and dates (durations in seconds).",
 					'params' => ['includetimespent' => "1 to include the detail of time spent records."]
 				],
-				'put' => [
-					'suffix' => 'update',
-					'description' => "Update fields of an existing task: label, description, progress percent, planned workload, dates. Only the fields given are changed. The user confirms before anything is written.",
-					'write' => [
-						'preview' => 'AIPreviewChangeTask',
-						'required' => ['id'],
-						'object' => 'Task',
-						'label' => 'task',
-						'right' => ['projet', 'creer'],
-						'args' => ['id'],
-						'target' => 'id',
-						'lookup' => 'ref',
-						'dates' => ['date_start', 'date_end'],
-						'hours' => ['planned_workload'],
-						'trim_fields' => ['label', 'description'],
-					],
-					'params' => [
-						'id' => "The task: rowid, or its ref (required).",
-						'label' => "New label.",
-						'description' => "New description.",
-						'progress' => "New progress percent 0-100.",
-						'planned_workload' => "New planned workload in hours.",
-						'date_start' => "New start date YYYY-MM-DD.",
-						'date_end' => "New end date YYYY-MM-DD."
-					]
-				]
+				'put' => $this->taskUpdateMethod()
 			]
 		];
 
@@ -1424,7 +1418,7 @@ class ToolApiBridge extends McpTool
 			'methods' => [
 				'post' => [
 					'suffix' => 'create',
-					'description' => "Create a DRAFT customer shipment (delivery note) WITHOUT a source order, as the shipment card allows when standalone shipments are enabled. Nothing is validated and no stock moves: like the lines added on the shipment card, these lines carry no warehouse, and a product tracked by lot or serial number cannot be shipped this way. The customer is mandatory: give socid, or simply the customer name. Each line names a catalogue product (product_ref or fk_product) or carries a free desc, with a qty and an optional unit. To ship an existing order, do not use this tool: tell the user to create the shipment from the order card.",
+					'description' => "Create a DRAFT customer shipment (delivery note) WITHOUT a source order, as the shipment card allows when standalone shipments are enabled. Nothing is validated and no stock moves: like the lines added on the shipment card, these lines carry no warehouse, and a product tracked by lot or serial number cannot be shipped this way. The customer is mandatory: give socid, or simply the customer name. Each line names a catalogue product (product_ref or fk_product) or carries a free desc, with a qty and an optional unit.",
 					'write' => [
 						'preview' => 'AIPreviewCreateShipment',
 						'required' => ['socid'],
@@ -2307,6 +2301,30 @@ class ToolApiBridge extends McpTool
 			)
 		);
 
+		// Webhook targets and the trigger codes they can subscribe to, read
+		// side. Creating, editing or deleting targets is left out on purpose.
+		$this->enrichments['webhook'] = array(
+			'label' => 'webhook targets (outgoing webhooks)',
+			'methods' => array(
+				'index' => array(
+					'default_properties' => 'id,ref,label,url,trigger_codes,type,status',
+					'description' => "Webhook targets: the URL called when business events fire and the trigger codes subscribed (trigger_codes). status: 0 disabled, 1 automatic trigger, 2 manual trigger. type: 0 when only a success response is required, 1 when the URL is also called on errors. Search with sqlfilters on t.url or t.trigger_codes (e.g. \"(t.trigger_codes:like:'%BILL_VALIDATE%')\").",
+					'params' => array('pagination_data' => $pagination),
+					'right' => array('webhook', 'webhook_target', 'read')
+				),
+				'get' => array(
+					'description' => "One webhook target: ref, label, url, trigger codes, type and status.",
+					'params' => array('id' => "Rowid of the webhook target."),
+					'right' => array('webhook', 'webhook_target', 'read')
+				),
+				'listOfTriggers' => array(
+					'suffix' => 'triggers',
+					'description' => "All trigger codes a webhook can subscribe to (business event codes like COMPANY_CREATE, BILL_VALIDATE...).",
+					'right' => array('webhook', 'webhook_target', 'read')
+				)
+			)
+		);
+
 		// Object links (llx_element_element): which record is linked to which.
 		// Rights are dynamic - the REST class checks lire/read on the module of
 		// EACH side of the link - so everything is enforced downstream. The
@@ -2878,6 +2896,35 @@ class ToolApiBridge extends McpTool
 			);
 		}
 
+		// From one document to the next, as the buttons of the source card: an
+		// optional source on the create tool makes the new document from it.
+		$orderValidAtOnce = (bool) $this->setupValue('ORDER_VALID_AFTER_CLOSE_PROPAL');
+		if (isModEnabled('propal')) {
+			$this->addCreateSource('orders', 'from_source_proposal', $this->sourceVariant(
+				'createOrderFromProposal', 'proposalid', 'commercial proposal', 'Propal', 'Commande', 'sale order',
+				$orderValidAtOnce ? 'AIPreviewOrderFromProposalValidated' : 'AIPreviewOrderFromProposal',
+				array(2), 'AIWriteProposalNotSigned', array()
+			), "To create the order from a SIGNED commercial proposal, give its rowid or ref in 'from_source_proposal' instead of socid and lines: the customer and all the lines come from the proposal, as the \"Create order\" button of the proposal does.".($orderValidAtOnce ? " On this Dolibarr that order is validated at once." : ""));
+		}
+		if (isModEnabled('order') && !$this->setupValue('WORKFLOW_DISABLE_CREATE_INVOICE_FROM_ORDER')) {
+			$this->addCreateSource('invoices', 'from_source_order', $this->sourceVariant(
+				'createInvoiceFromOrder', 'orderid', 'sale order', 'Commande', 'Facture', 'customer invoice',
+				'AIPreviewInvoiceFromOrder', array(1, 2, 3), 'AIWriteOrderNotBillable', array('not_billed', 'positive_total')
+			), "To create the invoice of a VALIDATED sale order not billed yet, give its rowid or ref in 'from_source_order' instead of socid and lines: the customer and all the lines come from the order, as the \"Create bill\" button of the order does.");
+		}
+		if (isModEnabled('contract')) {
+			$this->addCreateSource('invoices', 'from_source_contract', $this->sourceVariant(
+				'createInvoiceFromContract', 'contractid', 'contract', 'Contrat', 'Facture', 'customer invoice',
+				'AIPreviewInvoiceFromContract', array(1, 2), 'AIWriteContractNotBillable', array('customer')
+			), "To create the invoice of a VALIDATED contract, give its rowid or ref in 'from_source_contract' instead of socid and lines: the customer and all the services come from the contract, as the \"Create bill\" button of the contract does.");
+		}
+		if (isModEnabled('order')) {
+			$this->addCreateSource('shipments', 'from_source_order', $this->sourceVariant(
+				'createOrderShipment', 'id', 'sale order', 'Commande', 'Expedition', 'shipment',
+				'AIPreviewShipmentFromOrder', array(1), 'AIWriteOrderNotShippable', array('first_shipment'), 'orders', 'warehouse_id'
+			), "To ship a VALIDATED sale order that has no shipment yet, give its rowid or ref in 'from_source_order' instead of socid and lines, and the warehouse the goods leave from: every line is shipped with its full quantity. A later or partial shipment is made from the order card, where the quantities left are known.", array('warehouse' => "Only with from_source_order: warehouse the goods leave from, name or rowid. May be omitted when there is only one."));
+		}
+
 		// A payment: the distributed method, the only one that takes an amount.
 		$this->enrichments['invoices']['methods']['addPaymentDistributed'] = array(
 			'suffix' => 'payment_create',
@@ -3437,6 +3484,91 @@ class ToolApiBridge extends McpTool
 	}
 
 	/**
+	 * A source the create tool of a document may take instead of its third
+	 * party and lines (an order from a proposal, an invoice from an order or a
+	 * contract, the shipment of an order): the REST method that makes the new
+	 * document from the source, refused before the confirmation when the
+	 * source card would not offer its button.
+	 *
+	 * @param  string   $method     REST method that makes the new document.
+	 * @param  string   $param      Name of the REST parameter that takes the source rowid.
+	 * @param  string   $label      Source document name, as the model reads it.
+	 * @param  string   $class      Business class of the source.
+	 * @param  string   $newClass   Business class of the document created.
+	 * @param  string   $newLabel   Name of the document created.
+	 * @param  string   $preview    Translation key of the confirmation.
+	 * @param  int[]    $states     Statuses of the source in which the card offers the button.
+	 * @param  string   $stateError Translation key of the refusal in another status.
+	 * @param  string[] $checks     Other conditions of the card: 'not_billed', 'positive_total', 'customer', 'first_shipment'.
+	 * @param  string   $endpoint   REST endpoint of the method, '' for the one of the create tool.
+	 * @param  string   $warehouse  Parameter taking a warehouse resolved from its name, '' for none.
+	 * @return array<string,mixed>  Source of the create tool.
+	 */
+	private function sourceVariant($method, $param, $label, $class, $newClass, $newLabel, $preview, array $states, $stateError, array $checks, $endpoint = '', $warehouse = '')
+	{
+		return array(
+			'method' => $method,
+			'endpoint' => $endpoint,
+			'param' => $param,
+			'write' => array(
+				'kind' => 'action',
+				'preview' => $preview,
+				'object' => $class,
+				'label' => $label,
+				'lookup' => 'ref',
+				'states' => $states,
+				'state_error' => $stateError,
+				'checks' => $checks,
+				'warehouse' => $warehouse,
+				'creates' => $newClass,
+				'creates_label' => $newLabel
+			)
+		);
+	}
+
+	/**
+	 * Give the create tool of an endpoint an optional source document.
+	 *
+	 * @param  string               $key         Enrichment key of the create tool.
+	 * @param  string               $arg         Argument naming the source.
+	 * @param  array<string,mixed>  $source      Source, from sourceVariant().
+	 * @param  string               $description Sentence added to the description of the tool.
+	 * @param  array<string,string> $params      Arguments the source needs besides itself.
+	 * @return void
+	 */
+	private function addCreateSource($key, $arg, array $source, $description, array $params = array())
+	{
+		/** @var array<string,mixed> $create */
+		$create = $this->enrichments[$key]['methods']['post'] ?? array();
+		/** @var array<string,mixed> $createwrite */
+		$createwrite = (array) ($create['write'] ?? array());
+		if (empty($createwrite)) {
+			return;
+		}
+		/** @var array<string,mixed> $write */
+		$write = (array) ($source['write'] ?? array());
+		$write['target'] = $arg;
+		$write['right'] = $createwrite['right'] ?? array();
+		$source['write'] = $write;
+		$sources = (array) ($create['from_source'] ?? array());
+		$sources[$arg] = $source;
+		$create['from_source'] = $sources;
+		$create['description'] = (string) ($create['description'] ?? '').' '.$description;
+		$createparams = (array) ($create['params'] ?? array());
+		$createparams[$arg] = "The ".((string) ($write['label'] ?? ''))." the new ".((string) ($write['creates_label'] ?? ''))." is made from: rowid, or its ref. Optional.";
+		$sourceparams = (array) ($create['source_params'] ?? array());
+		foreach ($params as $name => $text) {
+			$createparams[$name] = $text;
+			$sourceparams[] = $name;
+		}
+		$create['params'] = $createparams;
+		if ($sourceparams) {
+			$create['source_params'] = $sourceparams;
+		}
+		$this->enrichments[$key]['methods']['post'] = $create;
+	}
+
+	/**
 	 * Enrichment of the delete method of a document, for its drafts only.
 	 *
 	 * @param  string              $label Document name, as the model reads it.
@@ -3674,6 +3806,37 @@ class ToolApiBridge extends McpTool
 					'description' => ['type' => 'string'], 'note_public' => ['type' => 'string'], 'note_private' => ['type' => 'string'],
 					'date_start' => ['type' => ['integer', 'null'], 'minimum' => 1, 'description' => 'Unix timestamp, or null to clear. Day precision in the server timezone.'],
 					'date_end' => ['type' => ['integer', 'null'], 'minimum' => 1, 'description' => 'Unix timestamp, or null to clear. Must not precede the resulting start date.']
+				]
+			]
+		];
+	}
+
+	/**
+	 * Describe bounded planning edits of an existing task.
+	 *
+	 * @return array<string,mixed> Method enrichment
+	 */
+	private function taskUpdateMethod()
+	{
+		return [
+			'suffix' => 'update',
+			'description' => 'Partially update a task by exactly one positive id or exact ref, in a draft or open project. Omitted fields stay unchanged; empty text clears it, null clears dates or workload. Dates retain time; planned workload is in seconds. No status, progress, hierarchy, project, assignments or time-spent changes. Unavailable while automatic project closure is enabled.',
+			'write' => [
+				'preview' => 'AIPreviewUpdateTask',
+				'right' => ['projet', 'creer'], 'read_right' => ['projet', 'lire'],
+				'parent' => 'id', 'ref' => 'ref', 'object' => 'Task',
+				'access' => ['task', '', ''], 'task_update' => true,
+				'trim_fields' => ['label', 'description', 'note_public', 'note_private'],
+				'sanitize_fields' => ['label' => 'alphanohtml', 'description' => 'restricthtml', 'note_public' => 'restricthtml', 'note_private' => 'restricthtml'],
+				'preview_labels' => ['label' => 'Label', 'description' => 'Description', 'note_public' => 'NotePublic', 'note_private' => 'NotePrivate', 'date_start' => 'DateStart', 'date_end' => 'DateEnd', 'planned_workload' => 'AIPlannedWorkloadSeconds'],
+				'preview_dates' => ['date_start', 'date_end'],
+				'compact_result' => true,
+				'update' => [
+					'label' => ['type' => 'string', 'minLength' => 1, 'maxLength' => 255],
+					'description' => ['type' => 'string'], 'note_public' => ['type' => 'string'], 'note_private' => ['type' => 'string'],
+					'date_start' => ['type' => ['integer', 'null'], 'minimum' => 1, 'description' => 'Unix timestamp, or null to clear. Time is preserved.'],
+					'date_end' => ['type' => ['integer', 'null'], 'minimum' => 1, 'description' => 'Unix timestamp, or null to clear. Must not precede the resulting start date.'],
+					'planned_workload' => ['type' => ['integer', 'null'], 'minimum' => 0, 'maximum' => 2147483647, 'description' => 'Planned duration in SECONDS, not hours. Null clears it; zero is allowed.']
 				]
 			]
 		];
@@ -4203,9 +4366,9 @@ class ToolApiBridge extends McpTool
 		// them would silently keep serving the wider cached toolset for up to
 		// a full TTL (review sonikf on the initial version).
 		$signature .= '|'.getDolGlobalString('AI_MCP_API_BRIDGE_METHODS');
-		// The setup the writes are declared with: the validation right and the
-		// product fields an edit offers.
-		foreach (array('MAIN_USE_ADVANCED_PERMS', 'PRODUCT_PRICE_UNIQ', 'PRODUIT_CUSTOMER_PRICES') as $const) {
+		// The setup the writes are declared with: the validation right, the
+		// product fields an edit offers and the documents made from another one.
+		foreach (array('MAIN_USE_ADVANCED_PERMS', 'PRODUCT_PRICE_UNIQ', 'PRODUIT_CUSTOMER_PRICES', 'ORDER_VALID_AFTER_CLOSE_PROPAL', 'WORKFLOW_DISABLE_CREATE_INVOICE_FROM_ORDER') as $const) {
 			$signature .= '|'.$const.'='.getDolGlobalString($const);
 		}
 		// The setup modes some methods depend on: turning one on (or off) shows or hides its tools at once.
@@ -4420,8 +4583,11 @@ class ToolApiBridge extends McpTool
 				}
 				$properties[$pname] = ['type' => 'string', 'description' => $pdesc];
 			}
-			foreach ((array) ($meta['write']['required'] ?? array()) as $pname) {
-				$required[] = $pname;
+			// With a source, the third party and the lines come from it.
+			if (empty($meta['from_source'])) {
+				foreach ((array) ($meta['write']['required'] ?? array()) as $pname) {
+					$required[] = $pname;
+				}
 			}
 		}
 
@@ -4740,7 +4906,7 @@ class ToolApiBridge extends McpTool
 	 * @param  string $class Business class declared by the write.
 	 * @param  int    $id    Rowid of the record.
 	 * @param  string $ref   Exact reference when no rowid was supplied.
-	 * @return Facture|Commande|Propal|FactureFournisseur|CommandeFournisseur|SupplierProposal|Societe|Product|Reception|Expedition|Project|Contrat|Fichinter|null Record, or null when it cannot be read.
+	 * @return Facture|Commande|Propal|FactureFournisseur|CommandeFournisseur|SupplierProposal|Societe|Product|Reception|Expedition|Project|Task|Contrat|Fichinter|null Record, or null when it cannot be read.
 	 */
 	protected function fetchBusinessObject($class, $id, $ref = '')
 	{
@@ -4757,6 +4923,7 @@ class ToolApiBridge extends McpTool
 			'Expedition' => '/expedition/class/expedition.class.php',
 			'Ticket' => '/ticket/class/ticket.class.php',
 			'Project' => '/projet/class/project.class.php',
+			'Task' => '/projet/class/task.class.php',
 			'Contrat' => '/contrat/class/contrat.class.php',
 			'Fichinter' => '/fichinter/class/fichinter.class.php'
 		);
@@ -4765,7 +4932,7 @@ class ToolApiBridge extends McpTool
 		}
 		require_once DOL_DOCUMENT_ROOT.$paths[$class];
 		$obj = new $class($this->db);
-		'@phan-var-force Facture|Commande|Propal|FactureFournisseur|CommandeFournisseur|SupplierProposal|Societe|Product|Reception|Expedition|Project|Contrat|Fichinter $obj';
+		'@phan-var-force Facture|Commande|Propal|FactureFournisseur|CommandeFournisseur|SupplierProposal|Societe|Product|Reception|Expedition|Project|Task|Contrat|Fichinter $obj';
 		$result = $ref === '' ? $obj->fetch((int) $id) : $obj->fetch((int) $id, $ref);
 		if ($result > 0) {
 			return $obj;
@@ -4815,7 +4982,7 @@ class ToolApiBridge extends McpTool
 	 *
 	 * @param  array<string,mixed> $write The 'write' enrichment of the tool.
 	 * @param  array<string,mixed> $args  Arguments of the call.
-	 * @return Facture|Commande|Propal|FactureFournisseur|CommandeFournisseur|SupplierProposal|Societe|Product|Project|Contrat|Fichinter|null Record, or null when not found.
+	 * @return Facture|Commande|Propal|FactureFournisseur|CommandeFournisseur|SupplierProposal|Societe|Product|Project|Task|Contrat|Fichinter|null Record, or null when not found.
 	 */
 	private function fetchWriteParent(array $write, array $args)
 	{
@@ -4900,6 +5067,33 @@ class ToolApiBridge extends McpTool
 	}
 
 	/**
+	 * Check task dates, parent project write access and automatic closure settings.
+	 *
+	 * @param array<string,mixed> $args Normalized update arguments
+	 * @param Task $parent Existing task
+	 * @return void
+	 * @throws InvalidArgumentException When the edit is not safe
+	 */
+	private function validateTaskUpdate(array $args, $parent)
+	{
+		if (getDolGlobalString('PROJECT_CLASSIFY_CLOSED_WHEN_ALL_TASKS_DONE')) {
+			throw new InvalidArgumentException('Task updates are unavailable while automatic project closure is enabled');
+		}
+		$project = $this->fetchBusinessObject('Project', (int) $parent->fk_project);
+		if (!$project || !$this->canAccessWriteObject(['project', '', ''], (int) $project->id) || !$this->canWriteProject($project)) {
+			throw new InvalidArgumentException('Access denied to project');
+		}
+		if (!in_array($project->status ?? null, [0, 1, '0', '1'], true)) {
+			throw new InvalidArgumentException('Only draft or open projects can be edited by this tool');
+		}
+		$start = array_key_exists('date_start', $args) ? $args['date_start'] : $parent->date_start;
+		$end = array_key_exists('date_end', $args) ? $args['date_end'] : $parent->date_end;
+		if ($start && $end && $end < $start) {
+			throw new InvalidArgumentException('End date must not precede start date');
+		}
+	}
+
+	/**
 	 * Normalise and validate partial updates without creation defaults.
 	 *
 	 * @param array<string,mixed> $args Incoming arguments
@@ -4951,7 +5145,7 @@ class ToolApiBridge extends McpTool
 			$types = (array) $write['update'][$field]['type'];
 			$valid = ($value === null && in_array('null', $types, true))
 				|| (is_string($value) && in_array('string', $types, true))
-				|| (is_int($value) && in_array('integer', $types, true) && $value >= ($write['update'][$field]['minimum'] ?? 0))
+				|| (is_int($value) && in_array('integer', $types, true) && $value >= ($write['update'][$field]['minimum'] ?? 0) && $value <= ($write['update'][$field]['maximum'] ?? PHP_INT_MAX))
 				|| (is_array($value) && in_array('object', $types, true) && !array_filter(array_keys($value), 'is_int'));
 			$definition = $write['update'][$field];
 			if (is_string($value)) {
@@ -4980,6 +5174,9 @@ class ToolApiBridge extends McpTool
 		}
 		if (!empty($write['project_update'])) {
 			$this->validateProjectUpdate($args, $parent);
+		}
+		if (!empty($write['task_update'])) {
+			$this->validateTaskUpdate($args, $parent);
 		}
 		foreach (($write['references'] ?? []) as $field => $access) {
 			if (!empty($changes[$field]) && !$this->canAccessWriteObject($access, (int) $changes[$field])) {
@@ -5517,7 +5714,7 @@ class ToolApiBridge extends McpTool
 			return $this->writeConfirmationPreview($target, $args);
 		}
 
-		$write = $this->writeMetaFor($toolName);
+		$write = $this->writeMetaFor($toolName, $args);
 		if (empty($write)) {
 			return McpTool::NO_WRITE;
 		}
@@ -5534,6 +5731,12 @@ class ToolApiBridge extends McpTool
 			}
 			if (!empty($write['project_update'])) {
 				$context = (string) $parent->title;
+			} elseif (!empty($write['task_update'])) {
+				$project = $this->fetchBusinessObject('Project', (int) $parent->fk_project);
+				if (!$project) {
+					return 'Record not found';
+				}
+				$context = $parent->label.' - '.$project->ref.' - '.$project->title;
 			} else {
 				$supplier = $this->fetchBusinessObject('Societe', (int) $parent->socid);
 				$context = $supplier ? $supplier->name : '';
@@ -5765,7 +5968,7 @@ class ToolApiBridge extends McpTool
 	{
 		global $langs, $user;
 
-		$write = $this->writeMetaFor($toolName);
+		$write = $this->writeMetaFor($toolName, $args);
 		if (empty($write)) {
 			return '';
 		}
@@ -5946,7 +6149,7 @@ class ToolApiBridge extends McpTool
 	{
 		global $hookmanager, $langs;
 
-		$write = $this->writeMetaFor($toolName);
+		$write = $this->writeMetaFor($toolName, $args);
 		if (empty($write) || empty($this->db)) {
 			return '';
 		}
@@ -6856,6 +7059,11 @@ class ToolApiBridge extends McpTool
 			}
 			if (!empty($write['stock']) && $this->writeTarget && $this->validationMovesStock($write, $this->writeTarget)) {
 				$out['idwarehouse'] = $this->resolveWarehouse($args['warehouse'] ?? ($args['idwarehouse'] ?? ''));
+			}
+			// A document made from this one that needs a warehouse (the shipment of an order).
+			if (!empty($write['warehouse'])) {
+				$field = (string) $write['warehouse'];
+				$out[$field] = $this->resolveWarehouse($args['warehouse'] ?? ($args[$field] ?? ''));
 			}
 
 			return $out;
@@ -8447,6 +8655,15 @@ class ToolApiBridge extends McpTool
 			return dol_escape_htmltag($langs->transnoentitiesnoconv($write['preview_cancel'], $what));
 		}
 
+		// A document made from this one: the warehouse its goods leave from.
+		if (!empty($write['warehouse']) && !empty($args[$write['warehouse']])) {
+			require_once DOL_DOCUMENT_ROOT.'/product/stock/class/entrepot.class.php';
+			$wh = new Entrepot($this->db);
+			if ($wh->fetch((int) $args[$write['warehouse']]) > 0) {
+				return dol_escape_htmltag($langs->transnoentitiesnoconv($write['preview'], $what, (string) $wh->ref));
+			}
+		}
+
 		// Validation: the warehouse is said when the stock moves.
 		if (!empty($args['idwarehouse'])) {
 			require_once DOL_DOCUMENT_ROOT.'/product/stock/class/entrepot.class.php';
@@ -8646,6 +8863,10 @@ class ToolApiBridge extends McpTool
 			return '';
 		}
 		if ($kind === 'action' && isset($write['states'])) {
+			$refusal = $this->precheckConversion($write, $obj);
+			if ($refusal !== '') {
+				return $refusal;
+			}
 			// An action other than a validation: allowed in the statuses it lists.
 			if (!in_array((int) $obj->status, (array) $write['states'], true)) {
 				return $langs->transnoentitiesnoconv((string) $write['state_error'], $label, (string) $obj->ref);
@@ -8724,16 +8945,97 @@ class ToolApiBridge extends McpTool
 	}
 
 	/**
+	 * The conditions besides its status that the source card puts on the button
+	 * of a document made from another one, as listed in the 'checks' of the write.
+	 *
+	 * @param  array<string,mixed> $write The 'write' enrichment of the tool.
+	 * @param  CommonObject        $obj   The source document.
+	 * @return string                     Why the document cannot be made, or '' when it can.
+	 */
+	private function precheckConversion(array $write, $obj)
+	{
+		global $langs;
+
+		// In another status, the status refusal comes first.
+		if (!in_array((int) $obj->status, (array) $write['states'], true)) {
+			return '';
+		}
+		$label = (string) $write['label'];
+		foreach ((array) ($write['checks'] ?? array()) as $check) {
+			if ($check === 'not_billed' && !empty($obj->billed)) {
+				return $langs->transnoentitiesnoconv('AIWriteAlreadyBilled', $label, (string) $obj->ref);
+			}
+			if ($check === 'positive_total' && (float) $obj->total_ttc < 0) {
+				return $langs->transnoentitiesnoconv('AIWriteNegativeTotal', $label, (string) $obj->ref);
+			}
+			if ($check === 'customer') {
+				require_once DOL_DOCUMENT_ROOT.'/societe/class/societe.class.php';
+				$soc = new Societe($this->db);
+				if ($soc->fetch($this->socidOf($obj)) <= 0 || (int) $soc->client <= 0) {
+					return $langs->transnoentitiesnoconv('AIWriteNotACustomer', $label, (string) $obj->ref);
+				}
+			}
+			if ($check === 'first_shipment' && $obj instanceof Commande) {
+				// The REST method ships every line with its full quantity: right only for a first shipment.
+				if ($obj->countNbOfShipments() > 0) {
+					return $langs->transnoentitiesnoconv('AIWriteOrderAlreadyShipping', (string) $obj->ref);
+				}
+				$shippable = 0;
+				require_once DOL_DOCUMENT_ROOT.'/product/class/product.class.php';
+				foreach ((array) $obj->lines as $line) {
+					if ((int) $line->fk_product <= 0 || ((int) $line->product_type !== Product::TYPE_PRODUCT && !getDolGlobalString('STOCK_SUPPORTS_SERVICES') && !getDolGlobalString('SHIPMENT_SUPPORTS_SERVICES'))) {
+						continue;
+					}
+					$product = new Product($this->db);
+					if ($product->fetch((int) $line->fk_product) > 0 && !empty($product->status_batch)) {
+						// A lot or a serial number is chosen line by line, on the card.
+						return $langs->transnoentitiesnoconv('AIWriteOrderLotProduct', (string) $obj->ref, (string) $product->ref);
+					}
+					$shippable++;
+				}
+				if ($shippable === 0) {
+					return $langs->transnoentitiesnoconv('AIWriteOrderNothingToShip', (string) $obj->ref);
+				}
+			}
+		}
+
+		return '';
+	}
+
+	/**
 	 * The 'write' enrichment of a tool, when it has one.
 	 *
-	 * @param  string $toolName Tool name as exposed.
-	 * @return array<string,mixed> Empty when the tool is a read.
+	 * @param  string              $toolName Tool name as exposed.
+	 * @param  array<string,mixed> $args     Arguments of the call: a create given a source makes the document from it.
+	 * @return array<string,mixed>           Empty when the tool is a read.
 	 */
-	private function writeMetaFor($toolName)
+	private function writeMetaFor($toolName, array $args = array())
 	{
 		$meta = $this->methodMetaFor($toolName);
+		$source = $this->createSourceOf($meta, $args);
+		if ($source !== '') {
+			return $meta['from_source'][$source]['write'];
+		}
 
 		return isset($meta['write']) ? $meta['write'] : array();
+	}
+
+	/**
+	 * The source a create tool was given, if any.
+	 *
+	 * @param  array<string,mixed> $meta Enrichment of the method.
+	 * @param  array<string,mixed> $args Arguments of the call.
+	 * @return string                    Argument naming the source, or ''.
+	 */
+	private function createSourceOf(array $meta, array $args)
+	{
+		foreach (array_keys((array) ($meta['from_source'] ?? array())) as $arg) {
+			if (isset($args[$arg]) && !is_array($args[$arg]) && trim((string) $args[$arg]) !== '' && (string) $args[$arg] !== '0') {
+				return (string) $arg;
+			}
+		}
+
+		return '';
 	}
 
 	/**
@@ -9122,7 +9424,8 @@ class ToolApiBridge extends McpTool
 		// A model may send the record as a request_data body, or name line fields
 		// the way the custom tools do: accept both, so the write receives what the
 		// preview described.
-		$writemeta = $this->writeMetaFor($name);
+		$writemeta = $this->writeMetaFor($name, $args);
+		$source = $this->createSourceOf($this->methodMetaFor($name), $args);
 		if ($writemeta) {
 			try {
 				$args = $this->normaliseWriteArgs($args, $writemeta);
@@ -9141,6 +9444,13 @@ class ToolApiBridge extends McpTool
 		$key = $tmparray[0];
 		$method = $tmparray[1];
 		$epkey = (string) ($this->enrichments[$key]['endpoint'] ?? $key);	// REST endpoint the tool group calls
+		// A create given a source calls the REST method that makes the document from it.
+		if ($source !== '') {
+			$sourcemeta = (array) (((array) ($this->methodMetaFor($name)['from_source'] ?? array()))[$source] ?? array());
+			$method = (string) ($sourcemeta['method'] ?? $method);
+			$epkey = (string) (empty($sourcemeta['endpoint']) ? $epkey : $sourcemeta['endpoint']);
+			$args[(string) ($sourcemeta['param'] ?? 'id')] = $args[$source];
+		}
 		$ep = $this->endpoints[$epkey];
 
 		// A write on a record that exists: what the call always carries, whatever
@@ -9233,6 +9543,10 @@ class ToolApiBridge extends McpTool
 				if (!empty($writemeta) && empty($writemeta['parent']) && !empty($methodmeta['params'])) {
 					$body = array_intersect_key($body, $methodmeta['params']);
 				}
+				// The arguments of a source are not fields of the record.
+				foreach (array_merge(array_keys((array) ($methodmeta['from_source'] ?? array())), (array) ($methodmeta['source_params'] ?? array())) as $field) {
+					unset($body[$field]);
+				}
 				// An update writes the allowed fields it was given, nothing else.
 				if ($writekind === 'update') {
 					$body = array_intersect_key($args, array_flip((array) $writemeta['fields']));
@@ -9308,6 +9622,14 @@ class ToolApiBridge extends McpTool
 					// validated), rather than the whole object the API returns.
 					$targetid = (int) ($args[$writemeta['target'] ?? 'id'] ?? 0);
 					$done = array('success' => true, 'id' => $targetid);
+					if (!empty($writemeta['creates'])) {
+						// A document made from the target: the new one is what the user asked for.
+						$newid = is_array($output) ? (int) ($output['id'] ?? 0) : (int) $result;
+						$sourceref = $this->refOfCreatedObject((string) $writemeta['object'], $targetid);
+						$targetid = $newid;
+						$writemeta['object'] = (string) $writemeta['creates'];
+						$done = array('success' => true, 'id' => $newid, 'from' => $sourceref);
+					}
 					if ($writekind === 'payment') {
 						$done['payment_id'] = (int) $result;
 					}
