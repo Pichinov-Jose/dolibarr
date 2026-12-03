@@ -1,4 +1,4 @@
-# Copyright (C) 2026 Jose MARTINEZ <jose.martinez@pichinov.com>
+# Copyright (C) 2026	Jose Martinez			<jose.martinez@pichinov.com>
 GiftVoucherDescription=Bearer gift vouchers / store credits with barcode
 GiftVoucherDescriptionLong=Emission (sold or return credit), scanned redemption at POS or on invoice, double-use blocking, consumption and expiry tracking. Kezia history import.
 GiftVoucher=Gift voucher
@@ -39,3 +39,28 @@ GiftVoucherProductId=Gift voucher product (auto generation)
 GiftVoucherProductIdHelp=Product/service id sold at POS or on invoice: on validation, one voucher per unit sold is created, valued at the line incl-tax amount (0 = disabled).
 GiftVoucherAutoCreated=%s gift voucher(s) generated: %s
 PrintButton=Print
+GiftVoucherHolderWarning=Voucher issued to %s - check the bearer's identity
+GiftVoucherThirdpartyBlock=Gift vouchers and credit notes
+GiftVoucherThirdpartyTotalOpen=Total still valid
+# 1.2.0: balance kept on the same voucher, history, holder check
+GiftVoucherRemaining=Balance
+GiftVoucherRemainingAvailable=Available balance
+GiftVoucherInitialValue=Initial value
+GiftVoucherHistory=Voucher history
+GiftVoucherNoHistory=Not used yet
+GiftVoucherHistAmount=Amount used
+GiftVoucherSaleCustomer=Sale customer
+GiftVoucherHistReopen=Reopened: value restored (%s)
+GiftVoucherHistCancel=Voucher canceled
+GiftVoucherHolderOverride=Seller override: bearer is not the holder
+GiftVoucherOtherHolder=Voucher issued to %s: the sale is for %s
+GiftVoucherOtherHolderInvoice=Voucher issued to %s, invoice for %s. To accept it anyway, enter "%s!" in the Number field.
+GiftVoucherHolderAccept=The bearer is not the holder: accept anyway
+GiftVoucherAmountTooHigh=Amount higher than the voucher balance (%s)
+GiftVoucherAmountToUse=Amount to use
+GiftVoucherRedeemedPartial=Voucher %s: %s used, balance %s
+GiftVoucherNominativeTicket=Nominative voucher
+GiftVoucherPartialUse=Partial use (the balance stays on the same voucher)
+GiftVoucherPartialUseHelp=Yes: only the paid amount is taken from the balance, the voucher keeps its code until used up, with a history of its uses. No: the whole voucher is used (behaviour before 1.2.0). Only enable with an advancedtakepos version that no longer creates remainder vouchers.
+GiftVoucherHolderCheck=Holder check for nominative vouchers
+GiftVoucherHolderCheckHelp=Yes: a nominative voucher used for another customer than its holder is refused unless the seller accepts it (checkbox, "CODE!" on an invoice, confirmation at the till); the override is recorded in the voucher history. The default till customer is never a holder.

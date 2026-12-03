@@ -1,5 +1,5 @@
 <?php
-/* Copyright (C) 2026  Jose MARTINEZ <jose.martinez@pichinov.com>
+/* Copyright (C) 2026	Jose Martinez			<jose.martinez@pichinov.com>
  * GPL v3+ — see modGiftvoucher.class.php
  */
 
@@ -19,6 +19,7 @@ if (!$res) {
 	die("Include of main fails");
 }
 dol_include_once('/giftvoucher/class/giftvoucher.class.php');
+dol_include_once('/giftvoucher/lib/giftvoucher.lib.php');
 
 $langs->loadLangs(array('giftvoucher@giftvoucher', 'bills'));
 
@@ -44,16 +45,26 @@ $message = '';
 if ($action == 'redeem' && $id > 0 && $user->hasRight('giftvoucher', 'write')) {
 	$object->fetch($id);
 	$fk_facture = 0;
+	$options = array('holder_override' => GETPOSTINT('holder_override') ? true : false);
 	if ($facnum !== '') {
-		$sqlf = "SELECT rowid FROM ".MAIN_DB_PREFIX."facture WHERE ref = '".$db->escape($facnum)."' AND entity IN (".getEntity('invoice').")";
+		$sqlf = "SELECT rowid, fk_soc FROM ".MAIN_DB_PREFIX."facture WHERE ref = '".$db->escape($facnum)."' AND entity IN (".getEntity('invoice').")";
 		$resf = $db->query($sqlf);
 		if ($resf && ($objf = $db->fetch_object($resf))) {
 			$fk_facture = (int) $objf->rowid;
+			$options['socid'] = (int) $objf->fk_soc; // client de la vente : contrôle du titulaire
 		}
 	}
-	$result = $object->redeem($user, $fk_facture, GETPOSTINT('force'));
+	$amount = null;
+	if (getDolGlobalInt('GIFTVOUCHER_PARTIAL_USE') && GETPOST('amount', 'alphanohtml') !== '') {
+		$amount = (float) price2num(GETPOST('amount', 'alphanohtml'), 'MT');
+	}
+	$result = $object->redeem($user, $fk_facture, GETPOSTINT('force'), 0, $amount, $options);
 	if ($result > 0) {
-		setEventMessages($langs->trans('GiftVoucherRedeemed', $object->ref, price($object->amount)), null, 'mesgs');
+		if ($object->status == GiftVoucher::STATUS_OPEN) {
+			setEventMessages($langs->trans('GiftVoucherRedeemedPartial', $object->ref, price($object->last_used), price($object->getRemaining())), null, 'mesgs');
+		} else {
+			setEventMessages($langs->trans('GiftVoucherRedeemed', $object->ref, price($object->last_used)), null, 'mesgs');
+		}
 	} else {
 		setEventMessages($langs->trans($object->error), null, 'errors');
 	}
@@ -86,7 +97,23 @@ if ($code !== '') {
 		$redeemable = $object->isRedeemable();
 		print '<div class="center" style="border:2px solid '.($object->status == GiftVoucher::STATUS_USED ? '#c00' : ($redeemable ? '#0a0' : '#c60')).'; border-radius:8px; max-width:520px; margin:auto; padding:16px;">';
 		print '<div style="font-size:1.3em;">'.$object->getNomUrl(1).' — '.$langs->trans($object->type_voucher == GiftVoucher::TYPE_CREDIT ? 'GiftVoucherTypeCredit' : 'GiftVoucherTypeGift').'</div>';
-		print '<div style="font-size:2.4em; font-weight:bold; margin:10px 0;">'.price($object->amount, 0, $langs, 1, -1, -1, $conf->currency).'</div>';
+		// Bon nominatif : on affiche le titulaire pour que le caissier puisse vérifier,
+		// sans bloquer (un proche présente souvent le bon à la place du titulaire).
+		if (giftvoucherIsNominative($object->fk_soc)) {
+			require_once DOL_DOCUMENT_ROOT.'/societe/class/societe.class.php';
+			$holder = new Societe($db);
+			if ($holder->fetch($object->fk_soc) > 0) {
+				print '<div class="warning" style="font-size:1.15em; margin:8px 0; padding:8px;">'.$langs->trans('GiftVoucherHolderWarning', dol_escape_htmltag($holder->name)).'</div>';
+			}
+		}
+		if ($object->isPartiallyUsed()) {
+			// Bon déjà entamé : le solde en grand, la valeur d'origine en dessous
+			print '<div style="font-size:1em; margin-top:10px;">'.$langs->trans('GiftVoucherRemainingAvailable').'</div>';
+			print '<div style="font-size:2.4em; font-weight:bold; margin:0 0 4px;">'.price($object->getRemaining(), 0, $langs, 1, -1, -1, $conf->currency).'</div>';
+			print '<div class="opacitymedium" style="margin-bottom:10px;">'.$langs->trans('GiftVoucherInitialValue').' : '.price($object->amount, 0, $langs, 1, -1, -1, $conf->currency).'</div>';
+		} else {
+			print '<div style="font-size:2.4em; font-weight:bold; margin:10px 0;">'.price($object->amount, 0, $langs, 1, -1, -1, $conf->currency).'</div>';
+		}
 		print '<div style="font-size:1.5em; margin-bottom:8px;">'.$object->getLibStatut(4).'</div>';
 		print '<table class="centpercent" style="text-align:left;">';
 		print '<tr><td>'.$langs->trans('GiftVoucherDateEmission').'</td><td>'.dol_print_date($object->date_emission, 'day').'</td></tr>';
@@ -109,6 +136,12 @@ if ($code !== '') {
 			print '<input type="hidden" name="action" value="redeem">';
 			print '<input type="hidden" name="id" value="'.$object->id.'">';
 			print '<input type="text" name="facnum" class="flat" placeholder="'.dol_escape_htmltag($langs->trans('GiftVoucherInvoiceRefOptional')).'" autocomplete="off"> ';
+			if (getDolGlobalInt('GIFTVOUCHER_PARTIAL_USE')) {
+				print '<input type="text" name="amount" class="flat width75 right" value="'.dol_escape_htmltag(price2num($object->getRemaining(), 'MT')).'" title="'.dol_escape_htmltag($langs->trans('GiftVoucherAmountToUse')).'"> '.$langs->getCurrencySymbol($conf->currency).' ';
+			}
+			if (getDolGlobalInt('GIFTVOUCHER_HOLDER_CHECK') && giftvoucherIsNominative($object->fk_soc)) {
+				print '<div style="margin:8px 0;"><label><input type="checkbox" name="holder_override" value="1"> '.$langs->trans('GiftVoucherHolderAccept').'</label></div>';
+			}
 			if ($redeemable) {
 				print '<input type="submit" class="button butAction" value="'.$langs->trans('GiftVoucherRedeem').'">';
 			} else {
@@ -118,6 +151,7 @@ if ($code !== '') {
 			print '</form>';
 		}
 		print '</div>';
+		print giftvoucherHistoryTable($object, 'max-width:720px; margin:16px auto;');
 	}
 }
 

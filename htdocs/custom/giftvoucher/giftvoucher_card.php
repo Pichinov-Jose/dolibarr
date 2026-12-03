@@ -1,5 +1,5 @@
 <?php
-/* Copyright (C) 2026  Jose MARTINEZ <jose.martinez@pichinov.com>
+/* Copyright (C) 2026	Jose Martinez			<jose.martinez@pichinov.com>
  * GPL v3+ — see modGiftvoucher.class.php
  */
 
@@ -19,6 +19,7 @@ if (!$res) {
 	die("Include of main fails");
 }
 dol_include_once('/giftvoucher/class/giftvoucher.class.php');
+dol_include_once('/giftvoucher/lib/giftvoucher.lib.php');
 require_once DOL_DOCUMENT_ROOT.'/core/class/html.form.class.php';
 require_once DOL_DOCUMENT_ROOT.'/core/class/html.formcompany.class.php';
 
@@ -83,7 +84,7 @@ if ($action == 'add' && $permissiontoadd) {
 if ($action == 'confirm_redeem' && GETPOST('confirm') == 'yes' && $permissiontoadd && $object->id > 0) {
 	$result = $object->redeem($user, 0, GETPOSTINT('force'));
 	if ($result > 0) {
-		setEventMessages($langs->trans('GiftVoucherRedeemed', $object->ref, price($object->amount)), null, 'mesgs');
+		setEventMessages($langs->trans('GiftVoucherRedeemed', $object->ref, price($object->last_used)), null, 'mesgs');
 	} else {
 		setEventMessages($langs->trans($object->error), null, 'errors');
 	}
@@ -131,7 +132,7 @@ if ($action == 'create') {
 } elseif ($object->id > 0) {
 	$formconfirm = '';
 	if ($action == 'redeem') {
-		$text = $langs->trans('GiftVoucherConfirmRedeem', $object->ref, price($object->amount));
+		$text = $langs->trans('GiftVoucherConfirmRedeem', $object->ref, price($object->getRemaining()));
 		$formquestion = array();
 		if (!$object->isRedeemable() && $object->status == GiftVoucher::STATUS_OPEN) {
 			$text .= '<br><b>'.$langs->trans('GiftVoucherStatusExpired').'</b>';
@@ -156,6 +157,9 @@ if ($action == 'create') {
 	print '<table class="border centpercent tableforfield">';
 	print '<tr><td class="titlefield">'.$langs->trans('GiftVoucherCode').'</td><td><b>'.dol_escape_htmltag($object->ref).'</b></td></tr>';
 	print '<tr><td>'.$langs->trans('Amount').'</td><td><b>'.price($object->amount, 0, $langs, 1, -1, -1, $conf->currency).'</b></td></tr>';
+	if ($object->status != GiftVoucher::STATUS_USED) {
+		print '<tr><td>'.$langs->trans('GiftVoucherRemaining').'</td><td><b>'.price($object->getRemaining(), 0, $langs, 1, -1, -1, $conf->currency).'</b></td></tr>';
+	}
 	print '<tr><td>'.$langs->trans('Type').'</td><td>'.$langs->trans($object->type_voucher == GiftVoucher::TYPE_CREDIT ? 'GiftVoucherTypeCredit' : 'GiftVoucherTypeGift').'</td></tr>';
 	print '<tr><td>'.$langs->trans('Status').'</td><td>'.$object->getLibStatut(4).'</td></tr>';
 	print '<tr><td>'.$langs->trans('GiftVoucherDateEmission').'</td><td>'.dol_print_date($object->date_emission, 'day').'</td></tr>';
@@ -205,6 +209,10 @@ if ($action == 'create') {
 		print dolGetButtonAction('', $langs->trans('Delete'), 'delete', $_SERVER['PHP_SELF'].'?id='.$object->id.'&action=delete&token='.newToken(), '', true);
 	}
 	print '</div>';
+
+	// Historique sous les boutons, sur toute la largeur (la fiche est en deux moitiés flottantes)
+	print '<div class="clearboth"></div>';
+	print giftvoucherHistoryTable($object, 'margin:8px 0 16px;');
 }
 
 llxFooter();

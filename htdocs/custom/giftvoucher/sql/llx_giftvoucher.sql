@@ -1,10 +1,11 @@
--- Copyright (C) 2026  Jose MARTINEZ <jose.martinez@pichinov.com>
+-- Copyright (C) 2026	Jose Martinez			<jose.martinez@pichinov.com>
 -- GPL v3+
 CREATE TABLE llx_giftvoucher (
   rowid integer AUTO_INCREMENT PRIMARY KEY,
   entity integer DEFAULT 1 NOT NULL,
   ref varchar(64) NOT NULL,
   amount double(24,8) DEFAULT 0 NOT NULL,
+  amount_remaining double(24,8) NULL,
   type_voucher varchar(16) DEFAULT 'gift' NOT NULL,
   date_emission date NULL,
   date_validite date NULL,
