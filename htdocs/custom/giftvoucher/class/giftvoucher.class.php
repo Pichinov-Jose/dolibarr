@@ -81,10 +81,14 @@ class GiftVoucher extends CommonObject
 	/**
 	 * Create voucher.
 	 *
-	 * @param User $user User
+	 * Le bon est lié à la facture qui l'a vendu (objets liés) et l'événement GIFTVOUCHER_CREATE est déclenché
+	 * (agenda), sauf pour une reprise de données (import_key renseigné) ou avec $notrigger.
+	 *
+	 * @param User $user      User
+	 * @param int  $notrigger 1 = pas d'événement
 	 * @return int <0 KO, rowid OK
 	 */
-	public function create($user)
+	public function create($user, $notrigger = 0)
 	{
 		global $conf;
 		$this->entity = (int) $conf->entity;
@@ -123,6 +127,26 @@ class GiftVoucher extends CommonObject
 		$this->id = $this->db->last_insert_id(MAIN_DB_PREFIX."giftvoucher");
 		$this->status = self::STATUS_OPEN;
 		$this->amount_remaining = (float) $this->amount;
+
+		// Lien vers la facture de vente et événement : ils ne bloquent jamais l'émission (vente en caisse)
+		if ($this->fk_facture_emission > 0) {
+			$this->linkInvoice($user, $this->fk_facture_emission);
+		}
+		if (!$notrigger && empty($this->import_key)) {
+			global $langs;
+			$langs->load('giftvoucher@giftvoucher');
+			$desc = array($langs->transnoentitiesnoconv('GiftVoucherEventCreateDesc', $this->ref, $this->formatAmount($this->amount),
+				$langs->transnoentitiesnoconv($this->type_voucher == self::TYPE_CREDIT ? 'GiftVoucherTypeCredit' : 'GiftVoucherTypeGift')));
+			if ($this->fk_soc > 0) {
+				$desc[] = $langs->transnoentitiesnoconv('GiftVoucherEventHolder', $this->getThirdpartyName());
+			}
+			if ($this->fk_facture_emission > 0) {
+				// Pendant la validation de la facture, son numéro définitif est passé par le contexte
+				$facref = !empty($this->context['emission_ref']) ? (string) $this->context['emission_ref'] : $this->getInvoiceRef($this->fk_facture_emission);
+				$desc[] = $langs->transnoentitiesnoconv('GiftVoucherEventSoldOn', $facref);
+			}
+			$this->fireEvent($user, 'GIFTVOUCHER_CREATE', $langs->transnoentitiesnoconv('GiftVoucherEventCreate', $this->ref), implode("\n", $desc));
+		}
 		return $this->id;
 	}
 
@@ -270,7 +294,8 @@ class GiftVoucher extends CommonObject
 	 * @param int                  $force       1 = autoriser un bon expiré (geste commercial)
 	 * @param int                  $fk_paiement Règlement qui utilise le bon (optionnel)
 	 * @param float|null           $amount      Montant utilisé ; null = tout le solde
-	 * @param array<string,mixed>  $options     socid (client de la vente), holder_override (bool), note (string)
+	 * @param array<string,mixed>  $options     socid (client de la vente), holder_override (bool), note (string),
+	 *                                          notrigger (bool : pas d'événement)
 	 * @return int <0 KO, 1 OK
 	 */
 	public function redeem($user, $fk_facture = 0, $force = 0, $fk_paiement = 0, $amount = null, $options = array())
@@ -377,6 +402,26 @@ class GiftVoucher extends CommonObject
 			$this->fk_paiement = (int) $fk_paiement;
 		}
 		$this->last_used = $used;
+
+		// Lien vers la facture réglée et événement, après l'enregistrement : ils ne bloquent jamais un encaissement
+		if ($fk_facture > 0) {
+			$this->linkInvoice($user, $fk_facture);
+		}
+		if (empty($options['notrigger'])) {
+			$langs->load('giftvoucher@giftvoucher');
+			$facref = $fk_facture > 0 ? $this->getInvoiceRef($fk_facture) : '';
+			$desc = array($facref !== ''
+				? $langs->transnoentitiesnoconv('GiftVoucherEventUseDescInvoice', $this->ref, $this->formatAmount($used), $facref)
+				: $langs->transnoentitiesnoconv('GiftVoucherEventUseDesc', $this->ref, $this->formatAmount($used)));
+			$desc[] = $langs->transnoentitiesnoconv('GiftVoucherEventRemaining', $this->formatAmount($after));
+			if ($socid > 0) {
+				$desc[] = $langs->transnoentitiesnoconv('GiftVoucherEventSaleCustomer', $this->getThirdpartyName($socid));
+			}
+			if ($override) {
+				$desc[] = $langs->transnoentitiesnoconv('GiftVoucherHolderOverride');
+			}
+			$this->fireEvent($user, 'GIFTVOUCHER_USE', $langs->transnoentitiesnoconv('GiftVoucherEventUse', $this->ref, $this->formatAmount($used)), implode("\n", $desc));
+		}
 		return 1;
 	}
 
@@ -480,6 +525,18 @@ class GiftVoucher extends CommonObject
 			$this->db->rollback();
 			return -1;
 		}
+		// Événement dans la même transaction : un module à l'écoute peut refuser le changement
+		if ($newstatus == self::STATUS_OPEN) {
+			$res = $this->fireEvent($user, 'GIFTVOUCHER_REOPEN', $langs->transnoentitiesnoconv('GiftVoucherEventReopen', $this->ref),
+				$langs->transnoentitiesnoconv('GiftVoucherEventReopenDesc', $this->ref, $this->formatAmount($before), $this->formatAmount($this->amount)));
+		} else {
+			$res = $this->fireEvent($user, 'GIFTVOUCHER_CANCEL', $langs->transnoentitiesnoconv('GiftVoucherEventCancel', $this->ref),
+				$langs->transnoentitiesnoconv('GiftVoucherEventCancelDesc', $this->ref, $this->formatAmount($before)));
+		}
+		if ($res < 0) {
+			$this->db->rollback();
+			return -1;
+		}
 		$this->db->commit();
 		$this->status = (int) $newstatus;
 		if ($newstatus == self::STATUS_OPEN) {
@@ -492,14 +549,56 @@ class GiftVoucher extends CommonObject
 	}
 
 	/**
+	 * Le bon a-t-il déjà servi ? (consommé, solde entamé, ou au moins une utilisation dans son historique,
+	 * même si une réactivation lui a rendu sa valeur depuis)
+	 *
+	 * @return bool
+	 */
+	public function hasBeenUsed()
+	{
+		if ($this->status == self::STATUS_USED) {
+			return true;
+		}
+		if ($this->amount_remaining !== null && $this->amount_remaining !== '' && (float) $this->amount_remaining < (float) $this->amount - 0.004) {
+			return true;
+		}
+		$res = $this->db->query("SELECT COUNT(*) as nb FROM ".MAIN_DB_PREFIX."giftvoucher_use WHERE fk_giftvoucher = ".((int) $this->id)." AND amount > 0");
+		$obj = $res ? $this->db->fetch_object($res) : null;
+		return $obj && (int) $obj->nb > 0;
+	}
+
+	/**
 	 * Delete.
 	 *
-	 * @param User $user User
+	 * Refusé pour un bon qui a déjà servi : sa trace (historique, liens avec les factures) doit rester ;
+	 * il peut être annulé à la place. La suppression d'un bon jamais utilisé déclenche GIFTVOUCHER_DELETE (agenda).
+	 *
+	 * @param User $user      User
+	 * @param int  $notrigger 1 = pas d'événement
 	 * @return int <0 KO, 1 OK
 	 */
-	public function delete($user)
+	public function delete($user, $notrigger = 0)
 	{
+		global $langs;
+		$langs->load('giftvoucher@giftvoucher');
+
+		if ($this->hasBeenUsed()) {
+			$this->error = 'GiftVoucherCannotDeleteUsed';
+			return -2;
+		}
 		$this->db->begin();
+		if (!$notrigger) {
+			$res = $this->fireEvent($user, 'GIFTVOUCHER_DELETE', $langs->transnoentitiesnoconv('GiftVoucherEventDelete', $this->ref),
+				$langs->transnoentitiesnoconv('GiftVoucherEventDeleteDesc', $this->ref, $this->formatAmount($this->amount)));
+			if ($res < 0) {
+				$this->db->rollback();
+				return -1;
+			}
+		}
+		if ($this->deleteObjectLinked() < 0) {
+			$this->db->rollback();
+			return -1;
+		}
 		$sql = "DELETE FROM ".MAIN_DB_PREFIX."giftvoucher_use WHERE fk_giftvoucher = ".((int) $this->id);
 		if (!$this->db->query($sql)) {
 			$this->error = $this->db->lasterror();
@@ -514,6 +613,169 @@ class GiftVoucher extends CommonObject
 		}
 		$this->db->commit();
 		return 1;
+	}
+
+	/**
+	 * Rend au bon ce qu'un règlement supprimé lui avait retiré (trigger PAYMENT_CUSTOMER_DELETE, par exemple
+	 * « Annuler le dernier règlement » en caisse).
+	 *
+	 * Le montant net retiré par ce règlement (utilisations moins restitutions déjà faites) revient sur le solde,
+	 * sans dépasser la valeur d'origine ; un bon consommé redevient en cours. Une ligne d'historique négative et
+	 * l'événement GIFTVOUCHER_RESTORE en gardent la trace. Rejouable : un règlement n'est rendu qu'une fois.
+	 * À appeler dans la transaction de la suppression du règlement : un échec doit l'annuler.
+	 *
+	 * @param User   $user        Utilisateur
+	 * @param int    $fk_paiement Règlement supprimé
+	 * @param string $payref      Référence du règlement (pour la trace)
+	 * @return float|int <0 KO, 0 rien à rendre, montant rendu sinon
+	 */
+	public function restorePayment($user, $fk_paiement, $payref = '')
+	{
+		global $langs;
+		$langs->load('giftvoucher@giftvoucher');
+
+		$fk_paiement = (int) $fk_paiement;
+		if ($fk_paiement <= 0 || $this->id <= 0) {
+			return 0;
+		}
+		$sql = "SELECT SUM(CASE WHEN amount > 0 THEN amount ELSE 0 END) as used, SUM(CASE WHEN amount <= 0 THEN 1 ELSE 0 END) as nbrestored,";
+		$sql .= " MAX(CASE WHEN amount > 0 THEN fk_facture ELSE NULL END) as fk_facture";
+		$sql .= " FROM ".MAIN_DB_PREFIX."giftvoucher_use WHERE fk_giftvoucher = ".((int) $this->id)." AND fk_paiement = ".$fk_paiement;
+		$res = $this->db->query($sql);
+		$obj = $res ? $this->db->fetch_object($res) : null;
+		if (!$obj) {
+			$this->error = $this->db->lasterror();
+			return -1;
+		}
+		$net = (float) price2num((float) $obj->used, 'MT');
+		if ($net <= 0.004 || (int) $obj->nbrestored > 0) {
+			return 0; // rien retiré par ce règlement, ou déjà rendu
+		}
+		$fk_facture = (int) $obj->fk_facture;
+		$before = (float) price2num($this->getRemaining(), 'MT');
+		$after = (float) price2num(min((float) $this->amount, $before + $net), 'MT');
+		$restored = (float) price2num($after - $before, 'MT');
+		$reopen = ($this->status == self::STATUS_USED && $after > 0.004);
+
+		$sql = "UPDATE ".MAIN_DB_PREFIX."giftvoucher SET amount_remaining = ".((float) $after);
+		if ($reopen) {
+			$sql .= ", status = ".self::STATUS_OPEN.", date_exerce = NULL";
+		}
+		if ((int) $this->fk_paiement === $fk_paiement) {
+			$sql .= ", fk_paiement = NULL";
+		}
+		$sql .= " WHERE rowid = ".((int) $this->id);
+		if (!$this->db->query($sql)) {
+			$this->error = $this->db->lasterror();
+			return -1;
+		}
+		$ref = ($payref !== '' ? $payref : '#'.$fk_paiement);
+		// Ligne négative portant l'id du règlement : elle marque ce règlement comme rendu pour un appel suivant
+		$note = $langs->transnoentitiesnoconv('GiftVoucherHistPaymentDeleted', $ref);
+		if ($this->addHistory($user, -$restored, $after, $fk_facture, $fk_paiement, 0, 0, $note) < 0) {
+			return -1;
+		}
+		$this->amount_remaining = $after;
+		if ($reopen) {
+			$this->status = self::STATUS_OPEN;
+			$this->date_exerce = null;
+		}
+		if ((int) $this->fk_paiement === $fk_paiement) {
+			$this->fk_paiement = 0;
+		}
+
+		// Événement : ne bloque pas la suppression du règlement
+		$facref = $fk_facture > 0 ? $this->getInvoiceRef($fk_facture) : '';
+		$desc = array($langs->transnoentitiesnoconv('GiftVoucherEventRestoreDesc', $this->ref, $this->formatAmount($restored), $ref, $facref !== '' ? $facref : '-'));
+		$desc[] = $langs->transnoentitiesnoconv('GiftVoucherEventRemaining', $this->formatAmount($after));
+		if ($restored < $net - 0.004) {
+			$desc[] = $langs->transnoentitiesnoconv('GiftVoucherEventRestoreCapped', $this->formatAmount($net), $this->formatAmount($this->amount));
+		}
+		$this->fireEvent($user, 'GIFTVOUCHER_RESTORE', $langs->transnoentitiesnoconv('GiftVoucherEventRestore', $this->ref, $this->formatAmount($restored)), implode("\n", $desc));
+		return $restored > 0 ? $restored : 0;
+	}
+
+	/**
+	 * Lie le bon à une facture (bloc « Objets liés » de la facture et de la fiche du bon), une seule fois par facture.
+	 *
+	 * @param User $user       Utilisateur
+	 * @param int  $fk_facture Facture qui a vendu le bon ou qu'il a réglée
+	 * @return int <0 KO, 0 déjà lié ou rien à lier, 1 lien créé
+	 */
+	public function linkInvoice($user, $fk_facture)
+	{
+		$fk_facture = (int) $fk_facture;
+		if ($fk_facture <= 0 || $this->id <= 0) {
+			return 0;
+		}
+		$type = $this->db->escape($this->getElementType());
+		$sql = "SELECT COUNT(*) as nb FROM ".MAIN_DB_PREFIX."element_element";
+		$sql .= " WHERE (fk_source = ".$fk_facture." AND sourcetype = 'facture' AND fk_target = ".((int) $this->id)." AND targettype = '".$type."')";
+		$sql .= " OR (fk_source = ".((int) $this->id)." AND sourcetype = '".$type."' AND fk_target = ".$fk_facture." AND targettype = 'facture')";
+		$res = $this->db->query($sql);
+		$obj = $res ? $this->db->fetch_object($res) : null;
+		if (!$obj) {
+			return -1;
+		}
+		if ((int) $obj->nb > 0) {
+			return 0;
+		}
+		$result = $this->add_object_linked('facture', $fk_facture, $user, 1);
+		if ($result <= 0) {
+			dol_syslog(__METHOD__.' link to invoice '.$fk_facture.' failed for voucher '.$this->ref.': '.$this->db->lasterror(), LOG_WARNING);
+			return -1;
+		}
+		return 1;
+	}
+
+	/**
+	 * Déclenche un événement Dolibarr GIFTVOUCHER_xxx : les modules à l'écoute le reçoivent, et le module Agenda
+	 * l'inscrit dans l'agenda, rattaché au bon et à son titulaire, si l'action automatique est active
+	 * (Agenda > Configuration > Événements automatiques ; activée à l'installation du module).
+	 *
+	 * @param User   $user  Utilisateur
+	 * @param string $code  GIFTVOUCHER_CREATE, GIFTVOUCHER_USE, GIFTVOUCHER_CANCEL, GIFTVOUCHER_REOPEN ou GIFTVOUCHER_DELETE
+	 * @param string $label Libellé de l'événement
+	 * @param string $desc  Détail
+	 * @return int <0 si un module à l'écoute a renvoyé une erreur, >=0 sinon
+	 */
+	public function fireEvent($user, $code, $label, $desc = '')
+	{
+		$this->actiontypecode = 'AC_OTH_AUTO';
+		$this->actionmsg2 = $label;
+		$this->actionmsg = ($desc !== '' ? $desc : $label);
+		$result = $this->call_trigger($code, $user);
+		if ($result < 0) {
+			dol_syslog(__METHOD__.' '.$code.' '.$this->ref.': '.implode(', ', $this->errors), LOG_WARNING);
+		}
+		$this->actionmsg = null;
+		$this->actionmsg2 = null;
+		return $result;
+	}
+
+	/**
+	 * Référence d'une facture.
+	 *
+	 * @param int $fk_facture Facture
+	 * @return string
+	 */
+	public function getInvoiceRef($fk_facture)
+	{
+		$res = $this->db->query("SELECT ref FROM ".MAIN_DB_PREFIX."facture WHERE rowid = ".((int) $fk_facture));
+		$obj = $res ? $this->db->fetch_object($res) : null;
+		return $obj ? (string) $obj->ref : '';
+	}
+
+	/**
+	 * Montant en texte simple (sans HTML), avec la devise, pour les libellés d'événements.
+	 *
+	 * @param float $amount Montant
+	 * @return string
+	 */
+	public function formatAmount($amount)
+	{
+		global $conf, $langs;
+		return price((float) $amount, 0, $langs, 1, -1, -1, $conf->currency);
 	}
 
 	/**

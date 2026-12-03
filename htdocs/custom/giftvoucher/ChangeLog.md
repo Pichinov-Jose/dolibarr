@@ -1,5 +1,38 @@
 # Changelog giftvoucher
 
+## 1.3.0 (03/12/2026)
+
+- **Ticket du bon : historique complet** des utilisations (date, facture, montant utilisé, solde après)
+  et des annulations ou réactivations.
+- **Ticket du bon : « Code du bon : … » sur une ligne**. Imprimé en caisse (impression directe, rendu à
+  largeur fixe), le code débordait et était coupé au bord du ticket. Il passe de 22 à 20 px et sa
+  police se réduit si le code est plus long. Même traitement pour le nom du titulaire et les deux
+  premières lignes du texte du QR code (« Toute la boutique en ligne », adresse du site). En dessous de
+  10 px, le texte reprend sa taille et passe à la ligne : jamais coupé.
+- **Factures liées** (objets liés) : le bon est lié à la facture qui l'a vendu et à chaque facture
+  réglée avec lui. Sur la facture, le bloc « Objets liés » montre le bon, son rôle (vendu sur cette
+  facture, ou montant utilisé), sa valeur et son état ; sur la fiche du bon, les factures. À la
+  réactivation du module, les bons existants sont liés à leurs factures.
+- **Événements de l'agenda** : `GIFTVOUCHER_CREATE`, `GIFTVOUCHER_USE`, `GIFTVOUCHER_CANCEL`,
+  `GIFTVOUCHER_REOPEN`, `GIFTVOUCHER_DELETE` et `GIFTVOUCHER_RESTORE`, déclarés dans les événements
+  automatiques de l'agenda et activés à leur première déclaration. Les derniers événements s'affichent sur la fiche du bon. Le lien
+  et l'événement ne bloquent jamais une vente ni un encaissement.
+- **Règlement par bon supprimé : le montant revient sur le bon** (trigger `PAYMENT_CUSTOMER_DELETE`, par
+  exemple « Annuler le dernier règlement » en caisse). Avant, le bon restait consommé et le client
+  perdait sa valeur. Le montant retiré par ce règlement revient sur le solde (sans dépasser la valeur
+  d'origine), un bon consommé redevient en cours, l'historique porte une ligne « Règlement … supprimé :
+  montant rendu au bon » et l'événement `GIFTVOUCHER_RESTORE` va dans l'agenda. La restitution se fait
+  dans la transaction de la suppression : si elle échoue, le règlement n'est pas supprimé. Un règlement
+  n'est rendu qu'une fois.
+- **Suppression protégée** : un bon qui a déjà servi ne peut plus être supprimé (bouton grisé, refus
+  dans `delete()`, retour -2) ; on l'annule. Avant, la suppression effaçait le bon et son historique
+  sans laisser de trace.
+- Fiche : un échec d'annulation ou de réactivation est affiché.
+- `create()` et `delete()` : paramètre `$notrigger` ; `redeem()` : option `notrigger` ; nouvelles
+  méthodes `hasBeenUsed()`, `linkInvoice()`, `restorePayment()`, `fireEvent()`, `getInvoiceRef()`, `formatAmount()`.
+- Mise à jour : désactiver puis réactiver le module (déclaration des événements, liens des bons
+  existants).
+
 ## 1.2.0 (02/12/2026)
 
 - **Solde sur le même bon** (réglage « Utilisation partielle », `GIFTVOUCHER_PARTIAL_USE`, éteint par

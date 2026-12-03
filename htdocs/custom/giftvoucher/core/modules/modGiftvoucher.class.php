@@ -41,7 +41,7 @@ class modGiftvoucher extends DolibarrModules
 		$this->descriptionlong = 'GiftVoucherDescriptionLong';
 		$this->editor_name = 'Pichinov';
 		$this->editor_url = 'https://www.pichinov.com';
-		$this->version = '1.2.0';
+		$this->version = '1.3.0';
 		$this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
 		$this->picto = 'fa-gift';
 
@@ -136,6 +136,7 @@ class modGiftvoucher extends DolibarrModules
 	 *
 	 * 1.2.0 : colonne amount_remaining (solde), remplie pour les bons existants ; table d'historique
 	 * llx_giftvoucher_use (créée par _load_tables), avec une ligne pour chaque bon déjà consommé.
+	 * 1.3.0 : événements de l'agenda déclarés, liens entre les bons existants et leurs factures.
 	 *
 	 * @return int <0 KO, >=0 OK
 	 */
@@ -166,6 +167,83 @@ class modGiftvoucher extends DolibarrModules
 		$sql .= " 'Utilisation enregistrée avant la version 1.2.0', 'GV120'";
 		$sql .= " FROM ".$t." as g WHERE g.status = 2";
 		$sql .= " AND NOT EXISTS (SELECT 1 FROM ".MAIN_DB_PREFIX."giftvoucher_use as u WHERE u.fk_giftvoucher = g.rowid)";
+		if (!$this->db->query($sql)) {
+			$this->error = $this->db->lasterror();
+			return -1;
+		}
+		if ($this->upgradeAgendaTriggers() < 0) {
+			return -1;
+		}
+		if ($this->upgradeInvoiceLinks() < 0) {
+			return -1;
+		}
+		return 1;
+	}
+
+	/**
+	 * 1.3.0 : événements du bon proposés dans Agenda > Configuration > Événements automatiques
+	 * (llx_c_action_trigger). Un événement déclaré pour la première fois est activé ; un événement déjà déclaré
+	 * garde le choix fait dans l'agenda (une réactivation du module ne le rallume pas).
+	 *
+	 * @return int <0 KO, >=0 OK
+	 */
+	private function upgradeAgendaTriggers()
+	{
+		global $conf;
+		require_once DOL_DOCUMENT_ROOT.'/core/lib/admin.lib.php';
+
+		$triggers = array(
+			'GIFTVOUCHER_CREATE' => array('Gift voucher issued', 'Executed when a gift voucher or a credit voucher is issued'),
+			'GIFTVOUCHER_USE' => array('Gift voucher used', 'Executed when a gift voucher is used to pay (all or part of its balance)'),
+			'GIFTVOUCHER_CANCEL' => array('Gift voucher canceled', 'Executed when a gift voucher is canceled'),
+			'GIFTVOUCHER_REOPEN' => array('Gift voucher reopened', 'Executed when a gift voucher is reopened (balance restored)'),
+			'GIFTVOUCHER_DELETE' => array('Gift voucher deleted', 'Executed when a gift voucher that was never used is deleted'),
+			'GIFTVOUCHER_RESTORE' => array('Gift voucher amount restored', 'Executed when a payment made with a gift voucher is deleted and its amount goes back to the voucher'),
+		);
+		$rang = 58100;
+		foreach ($triggers as $code => $txt) {
+			$rang++;
+			$res = $this->db->query("SELECT rowid FROM ".MAIN_DB_PREFIX."c_action_trigger WHERE code = '".$this->db->escape($code)."'");
+			if (!$res) {
+				$this->error = $this->db->lasterror();
+				return -1;
+			}
+			if ($this->db->num_rows($res)) {
+				continue;
+			}
+			$sql = "INSERT INTO ".MAIN_DB_PREFIX."c_action_trigger (elementtype, code, label, description, rang)";
+			$sql .= " VALUES ('giftvoucher', '".$this->db->escape($code)."', '".$this->db->escape($txt[0])."', '".$this->db->escape($txt[1])."', ".((int) $rang).")";
+			if (!$this->db->query($sql)) {
+				$this->error = $this->db->lasterror();
+				return -1;
+			}
+			dolibarr_set_const($this->db, 'MAIN_AGENDA_ACTIONAUTO_'.$code, '1', 'chaine', 0, '', $conf->entity);
+		}
+		return 1;
+	}
+
+	/**
+	 * 1.3.0 : liens (objets liés) entre les bons déjà enregistrés et leurs factures : la facture qui a vendu le bon
+	 * et chaque facture réglée avec lui (historique). Seules les factures qui existent sont liées ; un lien déjà
+	 * présent n'est pas recréé.
+	 *
+	 * @return int <0 KO, >=0 OK
+	 */
+	private function upgradeInvoiceLinks()
+	{
+		$t = MAIN_DB_PREFIX.'giftvoucher';
+		$ee = MAIN_DB_PREFIX.'element_element';
+		$sql = "INSERT INTO ".$ee." (fk_source, sourcetype, fk_target, targettype)";
+		$sql .= " SELECT x.fk_facture, 'facture', x.fk_giftvoucher, 'giftvoucher' FROM (";
+		$sql .= " SELECT u.fk_facture, u.fk_giftvoucher FROM ".MAIN_DB_PREFIX."giftvoucher_use as u WHERE u.fk_facture > 0";
+		$sql .= " UNION SELECT g.fk_facture_emission, g.rowid FROM ".$t." as g WHERE g.fk_facture_emission > 0";
+		$sql .= " UNION SELECT g.fk_facture, g.rowid FROM ".$t." as g WHERE g.fk_facture > 0";
+		$sql .= " ) as x";
+		$sql .= " INNER JOIN ".MAIN_DB_PREFIX."facture as f ON f.rowid = x.fk_facture";
+		$sql .= " WHERE NOT EXISTS (SELECT 1 FROM ".$ee." as e WHERE e.fk_source = x.fk_facture AND e.sourcetype = 'facture'";
+		$sql .= " AND e.fk_target = x.fk_giftvoucher AND e.targettype = 'giftvoucher')";
+		$sql .= " AND NOT EXISTS (SELECT 1 FROM ".$ee." as e2 WHERE e2.fk_source = x.fk_giftvoucher AND e2.sourcetype = 'giftvoucher'";
+		$sql .= " AND e2.fk_target = x.fk_facture AND e2.targettype = 'facture')";
 		if (!$this->db->query($sql)) {
 			$this->error = $this->db->lasterror();
 			return -1;

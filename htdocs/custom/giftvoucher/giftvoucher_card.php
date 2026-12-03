@@ -90,10 +90,14 @@ if ($action == 'confirm_redeem' && GETPOST('confirm') == 'yes' && $permissiontoa
 	}
 }
 if ($action == 'confirm_cancel' && GETPOST('confirm') == 'yes' && $permissiontoadd && $object->id > 0) {
-	$object->setStatusSimple($user, GiftVoucher::STATUS_CANCELED);
+	if ($object->setStatusSimple($user, GiftVoucher::STATUS_CANCELED) < 0) {
+		setEventMessages($langs->trans($object->error), $object->errors, 'errors');
+	}
 }
 if ($action == 'confirm_reopen' && GETPOST('confirm') == 'yes' && $permissiontoadd && $object->id > 0) {
-	$object->setStatusSimple($user, GiftVoucher::STATUS_OPEN);
+	if ($object->setStatusSimple($user, GiftVoucher::STATUS_OPEN) < 0) {
+		setEventMessages($langs->trans($object->error), $object->errors, 'errors');
+	}
 }
 if ($action == 'confirm_delete' && GETPOST('confirm') == 'yes' && $permissiontodelete && $object->id > 0) {
 	$result = $object->delete($user);
@@ -101,7 +105,7 @@ if ($action == 'confirm_delete' && GETPOST('confirm') == 'yes' && $permissiontod
 		header('Location: '.dol_buildpath('/giftvoucher/giftvoucher_list.php', 1));
 		exit;
 	}
-	setEventMessages($object->error, $object->errors, 'errors');
+	setEventMessages($langs->trans($object->error), $object->errors, 'errors');
 }
 
 /*
@@ -206,13 +210,29 @@ if ($action == 'create') {
 		print dolGetButtonAction('', $langs->trans('ReOpen'), 'default', $_SERVER['PHP_SELF'].'?id='.$object->id.'&action=reopen&token='.newToken(), '', true);
 	}
 	if ($permissiontodelete) {
-		print dolGetButtonAction('', $langs->trans('Delete'), 'delete', $_SERVER['PHP_SELF'].'?id='.$object->id.'&action=delete&token='.newToken(), '', true);
+		// Un bon qui a déjà servi ne se supprime pas (sa trace doit rester) : il s'annule
+		if ($object->hasBeenUsed()) {
+			print dolGetButtonAction($langs->trans('GiftVoucherCannotDeleteUsed'), $langs->trans('Delete'), 'delete', '', '', false);
+		} else {
+			print dolGetButtonAction('', $langs->trans('Delete'), 'delete', $_SERVER['PHP_SELF'].'?id='.$object->id.'&action=delete&token='.newToken(), '', true);
+		}
 	}
 	print '</div>';
 
 	// Historique sous les boutons, sur toute la largeur (la fiche est en deux moitiés flottantes)
 	print '<div class="clearboth"></div>';
 	print giftvoucherHistoryTable($object, 'margin:8px 0 16px;');
+
+	// Factures liées (vente du bon, factures réglées avec) et derniers événements de l'agenda
+	print '<div class="fichecenter"><div class="fichehalfleft">';
+	$form->showLinkedObjectBlock($object, '');
+	print '</div><div class="fichehalfright">';
+	if (isModEnabled('agenda')) {
+		require_once DOL_DOCUMENT_ROOT.'/core/class/html.formactions.class.php';
+		$formactions = new FormActions($db);
+		$formactions->showactions($object, $object->element, 0, 1, 'listactions', 10);
+	}
+	print '</div></div>';
 }
 
 llxFooter();

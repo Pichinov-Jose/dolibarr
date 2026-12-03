@@ -10,6 +10,7 @@
  *          son code dans le champ Numéro (num_paiement) — facture classique.
  *          Bloque le règlement si le bon est inconnu, déjà consommé, annulé ou expiré.
  *          (En caisse TakePOS, pas de champ numéro : le contrôle passe par la page Scanner.)
+ *          Suppression d'un règlement (1.3.0) : le montant qu'il avait retiré revient sur le bon.
  */
 require_once DOL_DOCUMENT_ROOT.'/core/triggers/dolibarrtriggers.class.php';
 
@@ -24,7 +25,7 @@ class InterfaceGiftvoucherTriggers extends DolibarrTriggers
 		$this->name = preg_replace('/^Interface/i', '', get_class($this));
 		$this->family = 'giftvoucher';
 		$this->description = 'Redeem gift vouchers referenced in customer payments';
-		$this->version = '1.2.0';
+		$this->version = '1.3.0';
 		$this->picto = 'fa-gift';
 	}
 
@@ -43,6 +44,9 @@ class InterfaceGiftvoucherTriggers extends DolibarrTriggers
 		}
 		if ($action === 'BILL_VALIDATE') {
 			return $this->autoCreateVouchersFromInvoice($object, $user, $langs);
+		}
+		if ($action === 'PAYMENT_CUSTOMER_DELETE') {
+			return $this->restoreVouchersOfDeletedPayment($object, $user, $langs);
 		}
 		if ($action !== 'PAYMENT_CUSTOMER_CREATE') {
 			return 0;
@@ -114,6 +118,57 @@ class InterfaceGiftvoucherTriggers extends DolibarrTriggers
 	}
 
 	/**
+	 * Suppression d'un règlement client (Paiement::delete, par exemple « Annuler le dernier règlement » en caisse) :
+	 * chaque bon que ce règlement avait utilisé récupère le montant retiré. Appelé dans la transaction de la
+	 * suppression : un échec l'annule, pour que le client ne perde jamais la valeur du bon.
+	 *
+	 * @param CommonObject $payment Règlement en cours de suppression
+	 * @param User $user User
+	 * @param Translate $langs Langs
+	 * @return int <0 KO (suppression annulée), 0 aucun bon, >0 OK
+	 */
+	private function restoreVouchersOfDeletedPayment($payment, User $user, Translate $langs)
+	{
+		if (empty($payment->id)) {
+			return 0;
+		}
+		$sql = "SELECT DISTINCT fk_giftvoucher FROM ".MAIN_DB_PREFIX."giftvoucher_use WHERE fk_paiement = ".((int) $payment->id)." AND amount > 0";
+		$resql = $this->db->query($sql);
+		if (!$resql) {
+			$this->errors[] = $this->db->lasterror();
+			return -1;
+		}
+		$ids = array();
+		while ($obj = $this->db->fetch_object($resql)) {
+			$ids[] = (int) $obj->fk_giftvoucher;
+		}
+		if (!count($ids)) {
+			return 0;
+		}
+		dol_include_once('/giftvoucher/class/giftvoucher.class.php');
+		$langs->load('giftvoucher@giftvoucher');
+		$done = array();
+		foreach ($ids as $vid) {
+			$voucher = new GiftVoucher($this->db);
+			if ($voucher->fetch($vid) <= 0) {
+				continue; // bon supprimé entre-temps : rien à rendre
+			}
+			$r = $voucher->restorePayment($user, (int) $payment->id, !empty($payment->ref) ? (string) $payment->ref : '');
+			if ($r < 0) {
+				$this->errors[] = $langs->trans('GiftVoucherRestoreFailed', $voucher->ref).' '.$voucher->error;
+				return -1;
+			}
+			if ($r > 0) {
+				$done[] = $langs->transnoentitiesnoconv('GiftVoucherRestored', $voucher->ref, price($r), price($voucher->getRemaining()));
+			}
+		}
+		if (count($done) && function_exists('setEventMessages')) {
+			setEventMessages(null, $done, 'mesgs');
+		}
+		return 1;
+	}
+
+	/**
 	 * Vente du produit « chèque cadeau » (GIFTVOUCHER_PRODUCT_ID) : un bon par unité vendue,
 	 * du montant TTC unitaire de la ligne. Idempotent par facture.
 	 *
@@ -162,6 +217,7 @@ class InterfaceGiftvoucherTriggers extends DolibarrTriggers
 					$voucher->fk_soc = !empty($invoice->socid) ? (int) $invoice->socid : 0;
 					// Pendant BILL_VALIDATE, ref est encore provisoire « (PROV…) » : le numero definitif est dans newref.
 					$voucher->note_public = 'Vendu sur '.(!empty($invoice->newref) ? $invoice->newref : $invoice->ref);
+					$voucher->context['emission_ref'] = (!empty($invoice->newref) ? $invoice->newref : $invoice->ref);
 					if ($voucher->create($user) > 0) {
 						$created[] = $voucher->ref;
 					}

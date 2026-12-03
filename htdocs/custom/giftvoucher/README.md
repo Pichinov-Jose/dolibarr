@@ -42,12 +42,14 @@ pour la reprise de Kezia chez PecheCenter et tourne sur Dolibarr 24.
    et, en utilisation partielle, le montant à utiliser. Un bon expiré demande le bouton « geste
    commercial ». Un bon déjà consommé affiche la date et la facture de sa consommation.
 2. **Fiche du bon** : Consommer (tout le solde, avec confirmation), Annuler, Réactiver (rend au bon
-   toute sa valeur), Supprimer. Solde et historique sous la fiche.
+   toute sa valeur), Supprimer (seulement un bon qui n'a jamais servi, 1.3.0). Sous la fiche : solde,
+   historique, factures liées et derniers événements de l'agenda (1.3.0).
 3. **Facture classique** : règlement en mode « bon d'achat » (BONACH) avec le code du bon dans le
-   champ « Numéro ». Le trigger `PAYMENT_CUSTOMER_CREATE` utilise le bon et le lie au règlement ; en
-   utilisation partielle, seul le montant réglé est retiré du solde. Un bon inconnu, consommé,
+   champ « Numéro ». Le trigger `PAYMENT_CUSTOMER_CREATE` utilise le bon, le lie au règlement et à la
+   facture (1.3.0) ; en utilisation partielle, seul le montant réglé est retiré du solde. Un bon inconnu, consommé,
    annulé ou expiré, ou un montant supérieur au solde, **fait échouer le règlement**. Un règlement
-   BONACH sans numéro n'est pas contrôlé.
+   BONACH sans numéro n'est pas contrôlé. Si le règlement est supprimé ensuite (1.3.0), le montant
+  revient sur le bon (voir Factures liées et agenda).
 4. **TakePOS** : la fenêtre de règlement de TakePOS n'a pas de champ « Numéro ». Le scan en caisse
    est apporté par le module **advancedtakepos** (réglage `ADVANCEDTAKEPOS_GIFTVOUCHER`) : le bouton
    Bon d'achat ouvre une fenêtre de scan, contrôle le bon, puis encaisse en BONACH le plus petit
@@ -84,6 +86,31 @@ PecheCenter, presque aucun.
   titulaire : un bon vendu ou rendu en caisse sans client choisi y est rattaché, il reste au
   porteur. Ni bandeau au scan, ni liste sur sa fiche.
 
+## Factures liées et agenda (1.3.0)
+
+- **Objets liés** : le bon est lié à la facture qui l'a vendu et à chaque facture réglée avec lui
+  (table `llx_element_element`, type `giftvoucher`). Sur la facture, le bloc « Objets liés » affiche
+  le bon, son rôle (« Vendu sur cette facture » ou « Utilisé : 12,00 € »), sa valeur et son état ; sur
+  la fiche du bon, les factures. À la réactivation du module, les bons déjà enregistrés sont liés à
+  leurs factures (facture de vente, factures de l'historique), si elles existent.
+- **Événements** : création, utilisation, annulation, réactivation, suppression et montant rendu
+  après la suppression d'un règlement déclenchent `GIFTVOUCHER_CREATE`, `GIFTVOUCHER_USE`,
+  `GIFTVOUCHER_CANCEL`, `GIFTVOUCHER_REOPEN`, `GIFTVOUCHER_DELETE` et `GIFTVOUCHER_RESTORE`. Le module Agenda les inscrit, rattachés au bon et à son titulaire, avec le
+  détail (montant, facture, solde après, client de la vente, dérogation). Ils sont déclarés dans
+  *Agenda > Configuration > Événements automatiques* et activés à la première installation ; un
+  événement décoché y reste décoché après une réactivation du module. Une reprise de données
+  (`import_key` renseigné) n'en crée pas.
+- L'utilisation et la création ne sont jamais bloquées par le lien ou l'événement (vente en caisse) ;
+  un module à l'écoute peut en revanche refuser une annulation, une réactivation ou une suppression.
+- **Règlement supprimé** : quand un règlement fait avec un bon est supprimé (`PAYMENT_CUSTOMER_DELETE`,
+  par exemple « Annuler le dernier règlement » d'advancedtakepos), le montant qu'il avait retiré revient
+  sur le solde, sans dépasser la valeur d'origine ; un bon consommé redevient en cours. L'historique
+  porte une ligne négative « Règlement … supprimé : montant rendu au bon » et l'événement
+  `GIFTVOUCHER_RESTORE` va dans l'agenda. La restitution est faite dans la transaction de la
+  suppression : si elle échoue, le règlement reste. Un même règlement n'est rendu qu'une fois.
+- **Suppression** : un bon qui a déjà servi (consommé, entamé, ou utilisé puis réactivé) ne peut plus
+  être supprimé ; on l'annule. Son historique, ses liens et ses événements restent.
+
 ## Impression
 
 `giftvoucher_print.php?id=<rowid>` produit un ticket de 80 mm autonome, au style du ticket de
@@ -92,6 +119,10 @@ en gros caractères, code-barres Code 128 (généré par Dolibarr), dates d'émi
 note, QR code du site et remerciement. La page lance l'impression du navigateur à l'ouverture.
 Un bon nominatif porte « Bon nominatif » et le nom du titulaire ; un bon entamé imprime son solde
 en grand et sa valeur d'origine en dessous (1.2.0).
+Depuis la 1.3.0, le ticket imprime l'**historique complet** du bon (date, facture, montant utilisé,
+solde après, et les annulations ou réactivations). « Code du bon : … », le nom du titulaire et les deux
+premières lignes du texte du QR code tiennent sur une ligne (police réduite si besoin, retour à la
+ligne seulement en dessous de 10 px) : l'impression directe en caisse coupe ce qui dépasse.
 Le bouton Imprimer de la fiche l'ouvre dans un nouvel onglet.
 
 Avec le module **takeposdirectprint** (Epson TM, impression directe) :
@@ -130,7 +161,7 @@ avec l'expert-comptable.
 |---|---|---|
 | Lire | 5001271 | Liste, fiche, impression |
 | Créer / consommer | 5001272 | Création, scan, consommation, annulation, réactivation |
-| Supprimer | 5001273 | Suppression d'un bon |
+| Supprimer | 5001273 | Suppression d'un bon jamais utilisé (1.3.0) |
 
 Menu de gauche *Produits | Services* : Bons d'achat (liste), Scanner un bon, Nouveau.
 
@@ -151,7 +182,10 @@ Menu de gauche *Produits | Services* : Bons d'achat (liste), Scanner un bon, Nou
 - depuis une 1.0.x, pour enregistrer le hook de la fiche tiers (1.1.0) ;
 - depuis une version antérieure à la 1.2.0, pour ajouter le solde (`amount_remaining`, rempli pour
   les bons existants) et la table d'historique (une ligne reprise pour chaque bon déjà consommé).
-  En attendant, le code fonctionne : un bon sans solde enregistré vaut son montant s'il est ouvert.
+  En attendant, le code fonctionne : un bon sans solde enregistré vaut son montant s'il est ouvert ;
+- depuis une version antérieure à la 1.3.0, pour déclarer les événements de l'agenda et lier les bons
+  existants à leurs factures. En attendant, les nouveaux liens et événements sont créés, mais les
+  événements ne sont pas inscrits dans l'agenda (non déclarés).
 
 La table, les bons et les réglages sont conservés. En ligne de commande, la désactivation et la
 réactivation doivent tourner dans **deux processus distincts** : `activateModule()` ne fait rien si
@@ -163,14 +197,20 @@ advancedtakepos (scan du bon en caisse, bon de reliquat) s'appuie sur les points
 restent stables d'une version à l'autre ; tout changement est annoncé à ses mainteneurs avant
 publication.
 
-- **Classe `GiftVoucher`** : `fetch(0, $code)`, `isRedeemable()`, `create($user)` et
+- **Classe `GiftVoucher`** : `fetch(0, $code)`, `isRedeemable()`, `create($user, $notrigger = 0)` et
   `redeem($user, $fk_facture = 0, $force = 0, $fk_paiement = 0, $amount = null, $options = array())`.
   Le 4e paramètre (1.0.2) lie le règlement au bon dans la même mise à jour que l'utilisation. Le 5e
   (1.2.0) est le montant utilisé (null = tout le solde ; ignoré sans utilisation partielle). Le 6e
   (1.2.0) : `socid` (client de la vente, pour le contrôle du titulaire), `holder_override` (dérogation
-  du vendeur), `note`. Retours : -2 consommé, -3 annulé, -4 expiré, -5 montant supérieur au solde,
-  -6 titulaire différent (message complet dans `error`). Après succès, `last_used` donne le montant
-  retiré.
+  du vendeur), `note`, et `notrigger` (1.3.0, pas d'événement). Retours : -2 consommé, -3 annulé,
+  -4 expiré, -5 montant supérieur au solde, -6 titulaire différent (message complet dans `error`).
+  Après succès, `last_used` donne le montant retiré. `create()` et `redeem()` lient le bon à la
+  facture et déclenchent l'événement (1.3.0) ; `delete($user, $notrigger = 0)` renvoie -2 pour un
+  bon qui a déjà servi (`hasBeenUsed()`).
+- **Factures liées et événements (1.3.0)** : `linkInvoice($user, $fk_facture)` (un lien par facture),
+  `restorePayment($user, $fk_paiement, $payref)` (montant d'un règlement supprimé rendu au bon),
+  `fireEvent($user, $code, $label, $desc)`. Type d'objet `giftvoucher` dans `llx_element_element` et
+  `llx_actioncomm` ; gabarit `tpl/linkedobjectblock.tpl.php` pour le bloc « Objets liés ».
 - **Solde et titulaire (1.2.0)** : `getRemaining()` (solde), `isPartiallyUsed()`, `isOtherHolder($socid)`,
   `getThirdpartyName($socid)`. Un appelant lit le solde avec `getRemaining()`, pas `amount`.
 - **Réglage `GIFTVOUCHER_PARTIAL_USE`** : à 1, un appelant ne crée plus de bon de reliquat (le solde
@@ -217,6 +257,8 @@ Un bon repris est consommé (statut 2) quand Kezia porte une date d'exercice, en
 - Depuis la 1.0.1, un QR code est imprimé en bas du bon, plus bas que le code-barres. Vérifier à la
   douchette qu'il ne gêne pas la lecture du code-barres.
 - Pas encore de page de statistiques (passif des bons en cours, bons périmés non réclamés).
+- Les bons repris de Kezia n'ont pas d'événements dans l'agenda (seulement leurs liens aux factures
+  retrouvées). La suppression d'une facture retire ses liens avec les bons.
 
 ## Licence
 
