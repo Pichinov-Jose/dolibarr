@@ -19,6 +19,7 @@ if (!$res) {
 	die("Include of main fails");
 }
 require_once DOL_DOCUMENT_ROOT.'/core/lib/admin.lib.php';
+require_once DOL_DOCUMENT_ROOT.'/core/class/html.form.class.php';
 dol_include_once('/giftvoucher/lib/giftvoucher.lib.php');
 
 $langs->loadLangs(array('giftvoucher@giftvoucher', 'admin'));
@@ -37,6 +38,8 @@ if ($action == 'update') {
 		'GIFTVOUCHER_VALIDITY_MONTHS_CREDIT' => GETPOSTINT('GIFTVOUCHER_VALIDITY_MONTHS_CREDIT'),
 		'GIFTVOUCHER_PAYMENT_MODE_ID' => GETPOSTINT('GIFTVOUCHER_PAYMENT_MODE_ID'),
 		'GIFTVOUCHER_PRODUCT_ID' => GETPOSTINT('GIFTVOUCHER_PRODUCT_ID'),
+		'GIFTVOUCHER_PARTIAL_USE' => GETPOSTINT('GIFTVOUCHER_PARTIAL_USE') ? 1 : 0,
+		'GIFTVOUCHER_HOLDER_CHECK' => GETPOSTINT('GIFTVOUCHER_HOLDER_CHECK') ? 1 : 0,
 	);
 	foreach ($consts as $key => $value) {
 		if (dolibarr_set_const($db, $key, $value, 'chaine', 0, '', $conf->entity) < 0) {
@@ -74,6 +77,11 @@ print '<tr class="oddeven"><td>'.$langs->trans('GiftVoucherPaymentModeId').'<br>
 print '<td><input type="number" class="flat width75" name="GIFTVOUCHER_PAYMENT_MODE_ID" value="'.getDolGlobalInt('GIFTVOUCHER_PAYMENT_MODE_ID', 109).'"></td></tr>';
 print '<tr class="oddeven"><td>'.$langs->trans('GiftVoucherProductId').'<br><span class="opacitymedium small">'.$langs->trans('GiftVoucherProductIdHelp').'</span></td>';
 print '<td><input type="number" class="flat width75" name="GIFTVOUCHER_PRODUCT_ID" value="'.getDolGlobalInt('GIFTVOUCHER_PRODUCT_ID', 0).'"></td></tr>';
+$form = new Form($db);
+print '<tr class="oddeven"><td>'.$langs->trans('GiftVoucherPartialUse').'<br><span class="opacitymedium small">'.$langs->trans('GiftVoucherPartialUseHelp').'</span></td>';
+print '<td>'.$form->selectyesno('GIFTVOUCHER_PARTIAL_USE', getDolGlobalInt('GIFTVOUCHER_PARTIAL_USE'), 1).'</td></tr>';
+print '<tr class="oddeven"><td>'.$langs->trans('GiftVoucherHolderCheck').'<br><span class="opacitymedium small">'.$langs->trans('GiftVoucherHolderCheckHelp').'</span></td>';
+print '<td>'.$form->selectyesno('GIFTVOUCHER_HOLDER_CHECK', getDolGlobalInt('GIFTVOUCHER_HOLDER_CHECK'), 1).'</td></tr>';
 print '</table>';
 
 print '<div class="center" style="margin-top:10px;"><input type="submit" class="button button-save" value="'.$langs->trans('Save').'"></div>';

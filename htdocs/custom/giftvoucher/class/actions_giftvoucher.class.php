@@ -76,7 +76,7 @@ class ActionsGiftvoucher
 			return 0; // client par défaut d'une caisse : ses bons sont au porteur
 		}
 
-		$sql = "SELECT rowid, ref, amount, type_voucher, date_validite, status";
+		$sql = "SELECT rowid, ref, amount, amount_remaining, type_voucher, date_validite, status";
 		$sql .= " FROM ".$this->db->prefix()."giftvoucher";
 		$sql .= " WHERE entity IN (".getEntity('giftvoucher').")";
 		$sql .= " AND fk_soc = ".((int) $object->id);
@@ -102,13 +102,20 @@ class ActionsGiftvoucher
 			$voucher->ref = $obj->ref;
 			$voucher->status = (int) $obj->status;
 			$voucher->date_validite = $this->db->jdate($obj->date_validite);
+			$voucher->amount = (float) $obj->amount;
+			$voucher->amount_remaining = ($obj->amount_remaining === null) ? null : (float) $obj->amount_remaining;
 			if ($voucher->isRedeemable()) {
-				$totalopen += (float) $obj->amount;
+				$totalopen += $voucher->getRemaining();
 			}
 			$rows .= '<tr class="oddeven">';
 			$rows .= '<td>'.$voucher->getNomUrl(1).'</td>';
 			$rows .= '<td>'.$langs->trans($obj->type_voucher == GiftVoucher::TYPE_CREDIT ? 'GiftVoucherTypeCredit' : 'GiftVoucherTypeGift').'</td>';
-			$rows .= '<td class="right nowraponall">'.price($obj->amount, 0, $langs, 1, -1, -1, $conf->currency).'</td>';
+			// Bon entamé : solde, puis valeur d'origine
+			$amounttxt = price($obj->amount, 0, $langs, 1, -1, -1, $conf->currency);
+			if ($voucher->isPartiallyUsed()) {
+				$amounttxt = price($voucher->getRemaining(), 0, $langs, 1, -1, -1, $conf->currency).' <span class="opacitymedium">/ '.$amounttxt.'</span>';
+			}
+			$rows .= '<td class="right nowraponall">'.$amounttxt.'</td>';
 			$rows .= '<td class="center">'.dol_print_date($voucher->date_validite, 'day').'</td>';
 			$rows .= '<td class="right">'.$voucher->getLibStatut(3).'</td>';
 			$rows .= '</tr>';

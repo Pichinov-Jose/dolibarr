@@ -46,7 +46,7 @@ if (GETPOST('button_removefilter_x', 'alpha') || GETPOST('button_removefilter', 
 	$search_type = '';
 }
 
-$sql = "SELECT gv.rowid, gv.ref, gv.amount, gv.type_voucher, gv.date_emission, gv.date_validite, gv.date_exerce, gv.status, gv.import_key";
+$sql = "SELECT gv.rowid, gv.ref, gv.amount, COALESCE(gv.amount_remaining, CASE WHEN gv.status = 2 THEN 0 ELSE gv.amount END) as remaining, gv.type_voucher, gv.date_emission, gv.date_validite, gv.date_exerce, gv.status, gv.import_key";
 $sql .= " FROM ".MAIN_DB_PREFIX."giftvoucher as gv";
 $sql .= " WHERE gv.entity IN (".getEntity('giftvoucher').")";
 if ($search_code !== '') {
@@ -65,14 +65,16 @@ if ($search_status === 'open') {
 	$sql .= " AND gv.status = ".GiftVoucher::STATUS_CANCELED;
 }
 
-$sqlcount = preg_replace('/^SELECT .* FROM/', 'SELECT COUNT(*) as nb, SUM(gv.amount) as total FROM', $sql);
+$sqlcount = preg_replace('/^SELECT .* FROM/', 'SELECT COUNT(*) as nb, SUM(gv.amount) as total, SUM(CASE WHEN gv.status = 1 THEN COALESCE(gv.amount_remaining, gv.amount) ELSE 0 END) as totalremaining FROM', $sql);
 $nbtotalofrecords = 0;
 $totalamount = 0;
+$totalremaining = 0;
 $resql = $db->query($sqlcount);
 if ($resql) {
 	$objc = $db->fetch_object($resql);
 	$nbtotalofrecords = (int) $objc->nb;
 	$totalamount = (float) $objc->total;
+	$totalremaining = (float) $objc->totalremaining;
 }
 
 $sql .= $db->order($sortfield, $sortorder);
@@ -100,7 +102,7 @@ print '<input type="hidden" name="token" value="'.newToken().'">';
 print '<input type="hidden" name="sortfield" value="'.dol_escape_htmltag($sortfield).'">';
 print '<input type="hidden" name="sortorder" value="'.dol_escape_htmltag($sortorder).'">';
 
-print_barre_liste($langs->trans('GiftVouchers').' <span class="opacitymedium">('.$nbtotalofrecords.' — '.price($totalamount, 0, $langs, 1, -1, -1, $conf->currency).')</span>', $page, $_SERVER['PHP_SELF'], $param, $sortfield, $sortorder, '', $num, $nbtotalofrecords, 'fa-gift', 0, '', '', $limit);
+print_barre_liste($langs->trans('GiftVouchers').' <span class="opacitymedium">('.$nbtotalofrecords.' — '.price($totalamount, 0, $langs, 1, -1, -1, $conf->currency).' — '.$langs->trans('GiftVoucherRemaining').' '.price($totalremaining, 0, $langs, 1, -1, -1, $conf->currency).')</span>', $page, $_SERVER['PHP_SELF'], $param, $sortfield, $sortorder, '', $num, $nbtotalofrecords, 'fa-gift', 0, '', '', $limit);
 
 print '<div class="div-table-responsive">';
 print '<table class="tagtable liste">';
@@ -109,7 +111,7 @@ print '<td class="liste_titre"><input type="text" class="flat maxwidth100" name=
 print '<td class="liste_titre">';
 print $form->selectarray('search_type', array('' => '', GiftVoucher::TYPE_GIFT => $langs->trans('GiftVoucherTypeGift'), GiftVoucher::TYPE_CREDIT => $langs->trans('GiftVoucherTypeCredit')), $search_type, 0, 0, 0, '', 0, 0, 0, '', 'maxwidth125');
 print '</td>';
-print '<td class="liste_titre"></td><td class="liste_titre"></td><td class="liste_titre"></td><td class="liste_titre"></td>';
+print '<td class="liste_titre"></td><td class="liste_titre"></td><td class="liste_titre"></td><td class="liste_titre"></td><td class="liste_titre"></td>';
 print '<td class="liste_titre right">';
 print $form->selectarray('search_status', array('' => '', 'open' => $langs->trans('GiftVoucherStatusOpen'), 'used' => $langs->trans('GiftVoucherStatusUsed'), 'expired' => $langs->trans('GiftVoucherStatusExpired'), 'canceled' => $langs->trans('GiftVoucherStatusCanceled')), $search_status, 0, 0, 0, '', 0, 0, 0, '', 'maxwidth125');
 print '</td>';
@@ -119,6 +121,7 @@ print '<tr class="liste_titre">';
 print_liste_field_titre('GiftVoucherCode', $_SERVER['PHP_SELF'], 'gv.ref', '', $param, '', $sortfield, $sortorder);
 print_liste_field_titre('Type', $_SERVER['PHP_SELF'], 'gv.type_voucher', '', $param, '', $sortfield, $sortorder);
 print_liste_field_titre('Amount', $_SERVER['PHP_SELF'], 'gv.amount', '', $param, 'class="right"', $sortfield, $sortorder);
+print_liste_field_titre('GiftVoucherRemaining', $_SERVER['PHP_SELF'], 'remaining', '', $param, 'class="right"', $sortfield, $sortorder);
 print_liste_field_titre('GiftVoucherDateEmission', $_SERVER['PHP_SELF'], 'gv.date_emission', '', $param, 'class="center"', $sortfield, $sortorder);
 print_liste_field_titre('GiftVoucherDateValidite', $_SERVER['PHP_SELF'], 'gv.date_validite', '', $param, 'class="center"', $sortfield, $sortorder);
 print_liste_field_titre('GiftVoucherDateExerce', $_SERVER['PHP_SELF'], 'gv.date_exerce', '', $param, 'class="center"', $sortfield, $sortorder);
@@ -134,10 +137,13 @@ while ($i < min($num, $limit)) {
 	$voucher->ref = $obj->ref;
 	$voucher->status = (int) $obj->status;
 	$voucher->date_validite = $db->jdate($obj->date_validite);
+	$voucher->amount = (float) $obj->amount;
+	$voucher->amount_remaining = (float) $obj->remaining;
 	print '<tr class="oddeven">';
 	print '<td>'.$voucher->getNomUrl(1).($obj->import_key ? ' <span class="opacitymedium small">(Kezia)</span>' : '').'</td>';
 	print '<td>'.$langs->trans($obj->type_voucher == GiftVoucher::TYPE_CREDIT ? 'GiftVoucherTypeCredit' : 'GiftVoucherTypeGift').'</td>';
 	print '<td class="right">'.price($obj->amount).'</td>';
+	print '<td class="right">'.((int) $obj->status == GiftVoucher::STATUS_USED ? '' : price($obj->remaining)).'</td>';
 	print '<td class="center">'.dol_print_date($db->jdate($obj->date_emission), 'day').'</td>';
 	print '<td class="center">'.dol_print_date($db->jdate($obj->date_validite), 'day').'</td>';
 	print '<td class="center">'.dol_print_date($db->jdate($obj->date_exerce), 'day').'</td>';
@@ -147,7 +153,7 @@ while ($i < min($num, $limit)) {
 	$i++;
 }
 if (!$num) {
-	print '<tr><td colspan="8"><span class="opacitymedium">'.$langs->trans('NoRecordFound').'</span></td></tr>';
+	print '<tr><td colspan="9"><span class="opacitymedium">'.$langs->trans('NoRecordFound').'</span></td></tr>';
 }
 print '</table></div>';
 print '</form>';

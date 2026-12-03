@@ -19,6 +19,7 @@ if (!$res) {
 	die("Include of main fails");
 }
 dol_include_once('/giftvoucher/class/giftvoucher.class.php');
+dol_include_once('/giftvoucher/lib/giftvoucher.lib.php');
 require_once DOL_DOCUMENT_ROOT.'/core/class/html.form.class.php';
 require_once DOL_DOCUMENT_ROOT.'/core/class/html.formcompany.class.php';
 
@@ -83,16 +84,20 @@ if ($action == 'add' && $permissiontoadd) {
 if ($action == 'confirm_redeem' && GETPOST('confirm') == 'yes' && $permissiontoadd && $object->id > 0) {
 	$result = $object->redeem($user, 0, GETPOSTINT('force'));
 	if ($result > 0) {
-		setEventMessages($langs->trans('GiftVoucherRedeemed', $object->ref, price($object->amount)), null, 'mesgs');
+		setEventMessages($langs->trans('GiftVoucherRedeemed', $object->ref, price($object->last_used)), null, 'mesgs');
 	} else {
 		setEventMessages($langs->trans($object->error), null, 'errors');
 	}
 }
 if ($action == 'confirm_cancel' && GETPOST('confirm') == 'yes' && $permissiontoadd && $object->id > 0) {
-	$object->setStatusSimple($user, GiftVoucher::STATUS_CANCELED);
+	if ($object->setStatusSimple($user, GiftVoucher::STATUS_CANCELED) < 0) {
+		setEventMessages($langs->trans($object->error), $object->errors, 'errors');
+	}
 }
 if ($action == 'confirm_reopen' && GETPOST('confirm') == 'yes' && $permissiontoadd && $object->id > 0) {
-	$object->setStatusSimple($user, GiftVoucher::STATUS_OPEN);
+	if ($object->setStatusSimple($user, GiftVoucher::STATUS_OPEN) < 0) {
+		setEventMessages($langs->trans($object->error), $object->errors, 'errors');
+	}
 }
 if ($action == 'confirm_delete' && GETPOST('confirm') == 'yes' && $permissiontodelete && $object->id > 0) {
 	$result = $object->delete($user);
@@ -100,7 +105,7 @@ if ($action == 'confirm_delete' && GETPOST('confirm') == 'yes' && $permissiontod
 		header('Location: '.dol_buildpath('/giftvoucher/giftvoucher_list.php', 1));
 		exit;
 	}
-	setEventMessages($object->error, $object->errors, 'errors');
+	setEventMessages($langs->trans($object->error), $object->errors, 'errors');
 }
 
 /*
@@ -131,7 +136,7 @@ if ($action == 'create') {
 } elseif ($object->id > 0) {
 	$formconfirm = '';
 	if ($action == 'redeem') {
-		$text = $langs->trans('GiftVoucherConfirmRedeem', $object->ref, price($object->amount));
+		$text = $langs->trans('GiftVoucherConfirmRedeem', $object->ref, price($object->getRemaining()));
 		$formquestion = array();
 		if (!$object->isRedeemable() && $object->status == GiftVoucher::STATUS_OPEN) {
 			$text .= '<br><b>'.$langs->trans('GiftVoucherStatusExpired').'</b>';
@@ -156,6 +161,9 @@ if ($action == 'create') {
 	print '<table class="border centpercent tableforfield">';
 	print '<tr><td class="titlefield">'.$langs->trans('GiftVoucherCode').'</td><td><b>'.dol_escape_htmltag($object->ref).'</b></td></tr>';
 	print '<tr><td>'.$langs->trans('Amount').'</td><td><b>'.price($object->amount, 0, $langs, 1, -1, -1, $conf->currency).'</b></td></tr>';
+	if ($object->status != GiftVoucher::STATUS_USED) {
+		print '<tr><td>'.$langs->trans('GiftVoucherRemaining').'</td><td><b>'.price($object->getRemaining(), 0, $langs, 1, -1, -1, $conf->currency).'</b></td></tr>';
+	}
 	print '<tr><td>'.$langs->trans('Type').'</td><td>'.$langs->trans($object->type_voucher == GiftVoucher::TYPE_CREDIT ? 'GiftVoucherTypeCredit' : 'GiftVoucherTypeGift').'</td></tr>';
 	print '<tr><td>'.$langs->trans('Status').'</td><td>'.$object->getLibStatut(4).'</td></tr>';
 	print '<tr><td>'.$langs->trans('GiftVoucherDateEmission').'</td><td>'.dol_print_date($object->date_emission, 'day').'</td></tr>';
@@ -202,9 +210,29 @@ if ($action == 'create') {
 		print dolGetButtonAction('', $langs->trans('ReOpen'), 'default', $_SERVER['PHP_SELF'].'?id='.$object->id.'&action=reopen&token='.newToken(), '', true);
 	}
 	if ($permissiontodelete) {
-		print dolGetButtonAction('', $langs->trans('Delete'), 'delete', $_SERVER['PHP_SELF'].'?id='.$object->id.'&action=delete&token='.newToken(), '', true);
+		// Un bon qui a déjà servi ne se supprime pas (sa trace doit rester) : il s'annule
+		if ($object->hasBeenUsed()) {
+			print dolGetButtonAction($langs->trans('GiftVoucherCannotDeleteUsed'), $langs->trans('Delete'), 'delete', '', '', false);
+		} else {
+			print dolGetButtonAction('', $langs->trans('Delete'), 'delete', $_SERVER['PHP_SELF'].'?id='.$object->id.'&action=delete&token='.newToken(), '', true);
+		}
 	}
 	print '</div>';
+
+	// Historique sous les boutons, sur toute la largeur (la fiche est en deux moitiés flottantes)
+	print '<div class="clearboth"></div>';
+	print giftvoucherHistoryTable($object, 'margin:8px 0 16px;');
+
+	// Factures liées (vente du bon, factures réglées avec) et derniers événements de l'agenda
+	print '<div class="fichecenter"><div class="fichehalfleft">';
+	$form->showLinkedObjectBlock($object, '');
+	print '</div><div class="fichehalfright">';
+	if (isModEnabled('agenda')) {
+		require_once DOL_DOCUMENT_ROOT.'/core/class/html.formactions.class.php';
+		$formactions = new FormActions($db);
+		$formactions->showactions($object, $object->element, 0, 1, 'listactions', 10);
+	}
+	print '</div></div>';
 }
 
 llxFooter();
