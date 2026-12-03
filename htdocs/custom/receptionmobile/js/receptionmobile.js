@@ -356,12 +356,14 @@
 				input.setAttribute('inputmode', 'decimal');
 			}
 		});
-		// Before the focus (pointerdown), so the keyboard does not open; calendars set up after this script included
-		document.addEventListener('pointerdown', function (event) {
-			var input = event.target;
-			if (input && input.tagName === 'INPUT' && input.classList.contains('hasDatepicker')) {
+		// Before any focus (pointerdown), so the keyboard does not open. Every date field of the page, not only the one
+		// touched: the calendar icon (img.ui-datepicker-trigger, the usual way) also gives the focus to its field
+		// (jQuery UI _showDatepicker → input.trigger('focus')), which opened the keyboard over the calendar in 1.3.2.
+		// Calendars set up after this script included.
+		document.addEventListener('pointerdown', function () {
+			Array.prototype.forEach.call(document.querySelectorAll('input.hasDatepicker:not([inputmode])'), function (input) {
 				input.setAttribute('inputmode', 'none');
-			}
+			});
 		}, true);
 		document.addEventListener('click', function (event) {
 			var input = event.target;
@@ -370,6 +372,99 @@
 			}
 			try { window.jQuery(input).datepicker('show'); } catch (e) { /* no calendar */ }
 		});
+	}
+
+	/*
+	 * Add-line form of a reception on small screens (DT50), after a scan the cursor is in the quantity and the numeric
+	 * keypad covers the bottom of the screen:
+	 * - Enter on the keypad adds the line (same as « Ajouter »); a barcode read into the quantity (7 digits or more) is
+	 *   not taken as a quantity, with Enter or with « Ajouter »: the field is emptied and flashes, the quantity has to
+	 *   be typed again.
+	 * - while the keypad is open, the page scrolls so that « Ajouter » (just under the quantity, see the CSS) stays in
+	 *   view above it.
+	 */
+	function bindReceptionAddLine() {
+		if (!small() || !PAGE || PAGE.key !== 'reception') {
+			return;
+		}
+		var row = document.querySelector('#tablelines tr.rm-createrow');
+		var qty = row ? row.querySelector('input[name="qty"]') : null;
+		var button = row ? row.querySelector('#addline, input[name="addline"]') : null;
+		if (!qty || !button) {
+			return;
+		}
+		qty.setAttribute('enterkeyhint', 'go');
+		var sent = false;
+		var isCode = function () {
+			return /^[0-9]{7,}$/.test(String(qty.value || '').trim());
+		};
+		var refuse = function () {
+			qty.value = '';
+			qty.classList.add('rm-qtyrefused');
+			setTimeout(function () { qty.classList.remove('rm-qtyrefused'); }, 1500);
+			try { qty.focus(); } catch (e) { /* hidden */ }
+		};
+		qty.addEventListener('focus', function () {
+			keepAddVisible(qty, button);
+		});
+		// Same check when « Ajouter » is touched (a scanner set without Enter after the code). Before the other submit
+		// listeners of the module (the mark of bindRefocusAfterAdd is not set for an add that does not leave).
+		var form = qty.form || row.closest('form');
+		if (form) {
+			form.addEventListener('submit', function (event) {
+				if (event.submitter === button && isCode()) {
+					event.preventDefault();
+					event.stopImmediatePropagation();
+					sent = false;
+					refuse();
+				}
+			});
+		}
+		qty.addEventListener('keydown', function (event) {
+			if (event.key !== 'Enter' && event.keyCode !== 13) {
+				return;
+			}
+			event.preventDefault();
+			var value = String(qty.value || '').trim();
+			if (isCode()) {
+				refuse();
+				return;
+			}
+			if (sent || !/^[0-9]+([.,][0-9]+)?$/.test(value) || parseFloat(value.replace(',', '.')) <= 0) {
+				return;
+			}
+			// One add at a time (two Enter in a row would add the line twice); free again if the page did not leave
+			sent = true;
+			setTimeout(function () { sent = false; }, 3000);
+			button.click();
+		});
+	}
+
+	/* The visible part of the page (visualViewport) shrinks when the keypad opens: bring the button above it, without
+	   pushing the field itself out of view. */
+	function keepAddVisible(field, button) {
+		var vv = window.visualViewport;
+		var adjust = function () {
+			if (document.activeElement !== field) {
+				return;
+			}
+			var top = vv ? vv.offsetTop : 0;
+			var bottom = top + (vv ? vv.height : window.innerHeight) - 8;
+			var delta = button.getBoundingClientRect().bottom - bottom;
+			if (delta <= 0) {
+				return;
+			}
+			delta = Math.min(delta, field.getBoundingClientRect().top - top - 8);
+			if (delta > 0) {
+				window.scrollBy(0, delta);
+			}
+		};
+		[150, 400, 800].forEach(function (ms) { setTimeout(adjust, ms); });
+		if (vv) {
+			var onResize = function () { adjust(); };
+			vv.addEventListener('resize', onResize);
+			field.addEventListener('blur', function () { vv.removeEventListener('resize', onResize); }, {once: true});
+		}
 	}
 
 	/* Popups that hold a page (product creation, supplier prices): full screen */
@@ -969,6 +1064,7 @@
 			if (PAGE.key === 'reception' || PAGE.key === 'supplierorder' || PAGE.key === 'supplierinvoice') {
 				bindScanHelpers();
 			}
+			bindReceptionAddLine();
 			if (small()) {
 				collapseLineDescription(0);
 				addLinesButton();

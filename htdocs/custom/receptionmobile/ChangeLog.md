@@ -1,5 +1,15 @@
 # ChangeLog — Pichinov Réception mobile
 
+## 1.3.3 (2026-12-02)
+- Réceptions sous 600 px (DT50, retour de Philippe du 02/12 : au scan, le clavier cachait les boutons) : dans
+  la ligne de saisie, entrepôt et lot passent avant la quantité et « Ajouter » vient juste sous la quantité ; quand le
+  pavé numérique s'ouvre, la page défile pour garder « Ajouter » visible au-dessus ; la touche Entrée du pavé ajoute
+  la ligne (une seule fois). Un code-barres lu dans la quantité n'est pas pris pour une quantité, ni par Entrée ni par
+  « Ajouter » : le champ se vide et s'entoure de rouge.
+- Date sans clavier, suite de la 1.3.2 (retour de Philippe du 02/12 17:17 : le clavier montait toujours) : le petit
+  calendrier à côté du champ donne lui aussi le focus au champ (jQuery UI), ce qui ouvrait le clavier ; tous les champs
+  date de la page passent sans clavier dès le premier toucher.
+
 ## 1.3.2 (2026-12-02)
 - Réceptions sous 600 px (DT50, retours de Philippe du 02/12) : toucher un champ date ouvre le calendrier sans le
   clavier (le clavier Android recouvrait le champ « Date de réception ») ; à l'ouverture d'une réception en brouillon,

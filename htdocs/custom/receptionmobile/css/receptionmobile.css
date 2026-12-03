@@ -85,6 +85,17 @@ body a.rm-cardsfilter {
 	body.mod-reception.page-card #tablelines tr > td.linecolwarehouse { order: 5; }
 	body.mod-reception.page-card #tablelines tr > td.linecoledit,
 	body.mod-reception.page-card #tablelines tr > td.linecoldelete { order: 6; }
+	/* Ligne de saisie d'une réception : entrepôt et lot avant la quantité, « Ajouter » juste sous la quantité, pour qu'il
+	   reste visible au-dessus du pavé numérique du DT50 (le script fait défiler la page quand le pavé s'ouvre) */
+	body.mod-reception.page-card #tablelines tr.rm-createrow > td.linecolwarehouse,
+	body.mod-reception.page-card #tablelines tr.rm-createrow > td.linecolbatch { order: 2; }
+	body.mod-reception.page-card #tablelines tr.rm-createrow > td.linecolqty,
+	body.mod-reception.page-card #tablelines tr.rm-createrow > td.linecoledit { order: 3; }
+	/* Code-barres lu dans la quantité puis Entrée ou « Ajouter » : le champ se vide et s'entoure de rouge, la quantité est à retaper */
+	body.mod-reception.page-card #tablelines tr.rm-createrow input.rm-qtyrefused {
+		outline: 3px solid #c0392b;
+		outline-offset: 1px;
+	}
 	/* Bas de fiche : bloc « Générer un document » sans débordement */
 	body.rm-doc.rm-page-card table.formdoc {
 		width: 100% !important;
