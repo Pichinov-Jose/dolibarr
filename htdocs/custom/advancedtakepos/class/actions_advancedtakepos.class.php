@@ -3761,12 +3761,17 @@ JS;
 		if ((int) $o->nbinv != 1 || dol_print_date($db->jdate($o->datec), '%Y%m%d') != dol_print_date(dol_now(), '%Y%m%d')) {
 			return $ko($langs->trans('AdvTakeposPayCancelNotToday'));
 		}
-		// Reglement par bon d'achat (module GiftVoucher) : sa suppression ne rend pas le montant au bon (le module n'ecoute
-		// pas PAYMENT_CUSTOMER_DELETE), le client perdrait la valeur du bon. Pas d'annulation depuis la caisse.
+		// Reglement par bon d'achat (module GiftVoucher) : avant la 1.3.0, sa suppression ne rend pas le montant au bon (le
+		// module n'ecoute pas PAYMENT_CUSTOMER_DELETE), le client perdrait la valeur du bon : pas d'annulation depuis la
+		// caisse. A partir de la 1.3.0 (methode GiftVoucher::restorePayment), le module rend le montant au bon dans la
+		// transaction de la suppression (et l'annule s'il n'y arrive pas) : l'annulation est permise.
 		$gvmode = isModEnabled('giftvoucher') ? getDolGlobalInt('GIFTVOUCHER_PAYMENT_MODE_ID') : 0;
 		if ($gvmode > 0 && (int) $o->fk_paiement == $gvmode) {
-			$langs->load('advancedtakepos@advancedtakepos');
-			return $ko($langs->trans('AdvTakeposPayCancelVoucher'));
+			dol_include_once('/giftvoucher/class/giftvoucher.class.php');
+			if (!class_exists('GiftVoucher') || !method_exists('GiftVoucher', 'restorePayment')) {
+				$langs->load('advancedtakepos@advancedtakepos');
+				return $ko($langs->trans('AdvTakeposPayCancelVoucher'));
+			}
 		}
 		if ((int) $o->fk_bank > 0) {
 			$resql = $db->query("SELECT rappro FROM ".MAIN_DB_PREFIX."bank WHERE rowid = ".((int) $o->fk_bank));
