@@ -840,3 +840,4 @@ AdvTakeposOdCancelOrderNoDepAsk = Cancel the order? It becomes "Canceled" and th
 AdvTakeposOdErrCancelShipped = The order already has a shipment or an invoice: it can no longer be canceled from the till.
 AdvTakeposOdOrderNoteNoDeposit = No deposit, chosen by %s.
 AdvTakeposOdTkNoteNoDep = Show this slip when you pick up your order.
+AdvTakeposPayCancelVoucher = A gift voucher payment cannot be cancelled from the till: the voucher would not be credited back.

@@ -3747,7 +3747,7 @@ JS;
 			|| (int) $invoice->status != Facture::STATUS_VALIDATED || !empty($invoice->paye)) {
 			return $ko($langs->trans('AdvTakeposPayCancelNotOpen'));
 		}
-		$sql = "SELECT p.rowid, p.datec, p.fk_bank, (SELECT COUNT(*) FROM ".MAIN_DB_PREFIX."paiement_facture as pf2 WHERE pf2.fk_paiement = p.rowid) as nbinv";
+		$sql = "SELECT p.rowid, p.datec, p.fk_bank, p.fk_paiement, (SELECT COUNT(*) FROM ".MAIN_DB_PREFIX."paiement_facture as pf2 WHERE pf2.fk_paiement = p.rowid) as nbinv";
 		$sql .= " FROM ".MAIN_DB_PREFIX."paiement_facture as pf";
 		$sql .= " INNER JOIN ".MAIN_DB_PREFIX."paiement as p ON p.rowid = pf.fk_paiement";
 		$sql .= " WHERE pf.fk_facture = ".((int) $invoice->id);
@@ -3760,6 +3760,13 @@ JS;
 		}
 		if ((int) $o->nbinv != 1 || dol_print_date($db->jdate($o->datec), '%Y%m%d') != dol_print_date(dol_now(), '%Y%m%d')) {
 			return $ko($langs->trans('AdvTakeposPayCancelNotToday'));
+		}
+		// Reglement par bon d'achat (module GiftVoucher) : sa suppression ne rend pas le montant au bon (le module n'ecoute
+		// pas PAYMENT_CUSTOMER_DELETE), le client perdrait la valeur du bon. Pas d'annulation depuis la caisse.
+		$gvmode = isModEnabled('giftvoucher') ? getDolGlobalInt('GIFTVOUCHER_PAYMENT_MODE_ID') : 0;
+		if ($gvmode > 0 && (int) $o->fk_paiement == $gvmode) {
+			$langs->load('advancedtakepos@advancedtakepos');
+			return $ko($langs->trans('AdvTakeposPayCancelVoucher'));
 		}
 		if ((int) $o->fk_bank > 0) {
 			$resql = $db->query("SELECT rappro FROM ".MAIN_DB_PREFIX."bank WHERE rowid = ".((int) $o->fk_bank));

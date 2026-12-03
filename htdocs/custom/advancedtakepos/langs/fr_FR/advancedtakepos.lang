@@ -840,3 +840,4 @@ AdvTakeposOdCancelOrderNoDepAsk = Annuler la commande ? Elle passe à l'état «
 AdvTakeposOdErrCancelShipped = La commande a déjà un bon d'expédition ou une facture : elle ne peut plus être annulée depuis la caisse.
 AdvTakeposOdOrderNoteNoDeposit = Sans acompte, au choix de %s.
 AdvTakeposOdTkNoteNoDep = Présentez ce bon au retrait de votre commande.
+AdvTakeposPayCancelVoucher = Un règlement par bon d'achat ne s'annule pas depuis la caisse : le bon ne serait pas recrédité.

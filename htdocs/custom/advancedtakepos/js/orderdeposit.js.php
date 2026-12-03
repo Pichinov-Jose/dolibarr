@@ -92,6 +92,7 @@ foreach (array('AdvTakeposOdTitle', 'AdvTakeposOdCustomer', 'AdvTakeposOdCustome
 $C = array(
 	'ep' => dol_buildpath('/advancedtakepos/ajax/orderdeposit.php', 1),
 	'inv' => DOL_URL_ROOT.'/takepos/invoice.php',
+	'receipt' => DOL_URL_ROOT.'/takepos/receipt.php',
 	'send' => dol_buildpath('/advancedtakepos/ajax/sendchoice.php', 1),
 	// Jeton CSRF : $_SESSION['newtoken'] est stable pour la session (voir js/sav.js.php) ; le point d'entree du module
 	// est en NOTOKENRENEWAL.
@@ -354,13 +355,11 @@ $flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNES
 				bt += ' <button type="button" class="advtpOdDocBtn" data-act="order" data-id="' + (parseInt(dc.order.id, 10) || 0) + '">' + esc(T.AdvTakeposOdPrintOrder) + '</button>';
 			}
 			bt += ' <button type="button" class="advtpOdDocBtn" data-act="send" data-id="' + (parseInt(x.facid, 10) || 0) + '">' + esc(T.AdvTakeposOdSendDocs) + '</button>';
-			// Tout imprimer : seulement en impression directe (takeposdirectprint) ; par le navigateur, trois fenetres
-			// d'impression enchainees se recouvrent.
-			if (directPrint()) {
-				var tk = dc.ticket ? parseInt(dc.ticket.id, 10) : (x.isdep ? 0 : parseInt(x.facid, 10));
-				bt += ' <button type="button" class="advtpOdDocBtn" data-act="all" data-tk="' + (tk || 0) + '" data-dep="' + (dc.dep ? (parseInt(dc.dep.id, 10) || 0) : 0)
-					+ '" data-order="' + (dc.order ? (parseInt(dc.order.id, 10) || 0) : 0) + '" data-id="1">' + esc(T.AdvTakeposOdPrintAll) + '</button>';
-			}
+			// Tout imprimer : ticket, recu d'acompte, bon de commande. En impression directe (takeposdirectprint), envois a la suite ;
+			// par le navigateur, une fenetre d'impression apres l'autre (la suivante s'ouvre quand la precedente est fermee).
+			var tk = dc.ticket ? parseInt(dc.ticket.id, 10) : (x.isdep ? 0 : parseInt(x.facid, 10));
+			bt += ' <button type="button" class="advtpOdDocBtn" data-act="all" data-tk="' + (tk || 0) + '" data-dep="' + (dc.dep ? (parseInt(dc.dep.id, 10) || 0) : 0)
+				+ '" data-order="' + (dc.order ? (parseInt(dc.order.id, 10) || 0) : 0) + '" data-id="1">' + esc(T.AdvTakeposOdPrintAll) + '</button>';
 			if (head.length) { head.append('<span class="advtpOdDocs advtpOdDocsBtns">' + bt + '</span>'); }
 			// Infobulles des liens ajoutes (le coeur ne les initialise qu'au chargement du panier).
 			try {
@@ -424,6 +423,33 @@ $flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNES
 			return !!(c && c.mode && c.mode !== 'print');
 		} catch (e) { return false; }
 	}
+	// Impression navigateur d'une page dans un cadre cache ; la promesse se resout quand la fenetre d'impression est fermee
+	// (afterprint, sinon 2 min) : la page suivante de « Tout imprimer » ne s'ouvre qu'apres.
+	function printPage(url) {
+		return new Promise(function (resolve) {
+			var f = document.createElement('iframe'), finished = false;
+			f.setAttribute('aria-hidden', 'true');
+			f.tabIndex = -1;
+			f.style.cssText = 'position:fixed;left:-20000px;top:0;border:0;pointer-events:none;width:420px;height:300px;';
+			function finish() {
+				if (finished) { return; }
+				finished = true;
+				setTimeout(function () { if (f.parentNode) { f.parentNode.removeChild(f); } }, 1000);
+				resolve();
+			}
+			f.onload = function () {
+				var w = f.contentWindow;
+				try { w.addEventListener('afterprint', function () { setTimeout(finish, 300); }); } catch (e) {}
+				// Laisse le temps aux images (logo) de s'afficher.
+				setTimeout(function () {
+					try { w.focus(); w.print(); } catch (e) { finish(); return; }
+					setTimeout(finish, 120000);
+				}, 700);
+			};
+			f.src = url;
+			document.body.appendChild(f);
+		});
+	}
 	function printOrder(id) {
 		var url = C.ep + '?doc=orderticket&id=' + id;
 		var fb = function () { $.colorbox({ href: url + '&autoprint=1', width: '40%', height: '90%', transition: 'none', iframe: true, title: T.AdvTakeposOdPrintOrder }); };
@@ -437,13 +463,23 @@ $flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP | JSON_UNES
 		if (act === 'order') { printOrder(id); }
 		if (act === 'send') { $.colorbox({ href: C.send + '?facid=' + id, width: '70%', height: '70%', transition: 'none', iframe: true, title: T.AdvTakeposSend }); }
 		if (act === 'all') {
-			// Ticket, recu d'acompte, bon de commande, l'un apres l'autre sur l'imprimante de la caisse (chaque impression
-			// directe est asynchrone : 4 s entre deux envois).
 			var jobs = [], tk = parseInt($(this).attr('data-tk'), 10), dp = parseInt($(this).attr('data-dep'), 10), od = parseInt($(this).attr('data-order'), 10);
-			if (tk > 0 && typeof PrintByBrowser === 'function') { jobs.push(function () { PrintByBrowser(tk); }); }
-			if (dp > 0 && typeof PrintByBrowser === 'function') { jobs.push(function () { PrintByBrowser(dp); }); }
-			if (od > 0) { jobs.push(function () { printOrder(od); }); }
-			jobs.forEach(function (j, i) { setTimeout(j, i * 4000); });
+			if (directPrint()) {
+				// Impression directe : chaque envoi a l'imprimante de la caisse est asynchrone, 4 s entre deux envois.
+				if (tk > 0 && typeof PrintByBrowser === 'function') { jobs.push(function () { PrintByBrowser(tk); }); }
+				if (dp > 0 && typeof PrintByBrowser === 'function') { jobs.push(function () { PrintByBrowser(dp); }); }
+				if (od > 0) { jobs.push(function () { printOrder(od); }); }
+				jobs.forEach(function (j, i) { setTimeout(j, i * 4000); });
+				return;
+			}
+			// Par le navigateur : les pages a imprimer, une par une (ticket et recu d'acompte = ticket TakePOS standard, sans
+			// ouverture automatique ; bon de commande = page du module).
+			if (tk > 0) { jobs.push(C.receipt + '?facid=' + tk + '&forcenoautoopen=1'); }
+			if (dp > 0) { jobs.push(C.receipt + '?facid=' + dp + '&forcenoautoopen=1'); }
+			if (od > 0) { jobs.push(C.ep + '?doc=orderticket&id=' + od); }
+			var btn = $(this).prop('disabled', true);
+			jobs.reduce(function (p, url) { return p.then(function () { return printPage(url); }); }, Promise.resolve())
+				.then(function () { btn.prop('disabled', false); });
 		}
 	});
 	$(document).on('click', '.advtpOdPrintDep', function (e) {
