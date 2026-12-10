@@ -206,7 +206,8 @@ if (!getDolGlobalString('MAIN_REMOVE_INSTALL_WARNING')) {
  * Hidden for external users
  */
 
-print load_fiche_titre('&nbsp;', $resultboxes['selectboxlist'], '', 0, '', 'titleforhome');
+// The combo to add a widget is shown under the tiles; this title line stays, empty, as an anchor for modules
+print load_fiche_titre('&nbsp;', '', '', 0, '', 'titleforhome');
 
 // Load translation files required by page
 $langs->loadLangs(array('commercial', 'bills', 'orders', 'contracts'));
@@ -505,6 +506,26 @@ if (!getDolGlobalString('MAIN_DISABLE_GLOBAL_WORKBOARD') && getDolGlobalInt('MAI
 		$dashboardgroup = array_merge($dashboardgroup, $hookmanager->resArray);
 	}
 
+	// Order and hide the tiles. A setting of the user wins over the global one ("-" = empty list for this user).
+	// MAIN_WORKBOARD_ORDER: keys of the tiles shown first, in this order. MAIN_WORKBOARD_HIDE: keys of the tiles not shown.
+	// MAIN_WORKBOARD_HIDE_EMPTY: 1 = hide the tiles with nothing to do, 2 = only on a smartphone.
+	$workboardorder = getDolUserString('MAIN_WORKBOARD_ORDER', getDolGlobalString('MAIN_WORKBOARD_ORDER'));
+	$workboardhide = getDolUserString('MAIN_WORKBOARD_HIDE', getDolGlobalString('MAIN_WORKBOARD_HIDE'));
+	$workboardhideempty = (int) getDolUserString('MAIN_WORKBOARD_HIDE_EMPTY', getDolGlobalString('MAIN_WORKBOARD_HIDE_EMPTY'));
+	if ($workboardhideempty == 2 && empty($conf->dol_optimize_smallscreen)) {
+		$workboardhideempty = 0;
+	}
+	foreach (explode(',', $workboardhide) as $tmpkey) {
+		unset($dashboardgroup[trim($tmpkey)]);
+	}
+	$tmpdashboardgroup = array();
+	foreach (explode(',', $workboardorder) as $tmpkey) {
+		$tmpkey = trim($tmpkey);
+		if (isset($dashboardgroup[$tmpkey])) {
+			$tmpdashboardgroup[$tmpkey] = $dashboardgroup[$tmpkey];
+		}
+	}
+	$dashboardgroup = $tmpdashboardgroup + $dashboardgroup;
 
 	// Calculate total nb of late
 	$totallate = $totaltodo = 0;
@@ -582,6 +603,15 @@ if (!getDolGlobalString('MAIN_DISABLE_GLOBAL_WORKBOARD') && getDolGlobalInt('MAI
 				}
 			}
 
+			// Tile with nothing to do in it: kept in the page but not shown when MAIN_WORKBOARD_HIDE_EMPTY is on
+			$tmpisempty = false;
+			if (!empty($boards) && $workboardhideempty) {
+				$tmpnbtodo = 0;
+				foreach ($boards as $tmpboard) {
+					$tmpnbtodo += (is_numeric($tmpboard->nbtodo) ? (int) $tmpboard->nbtodo : 1);
+				}
+				$tmpisempty = ($tmpnbtodo == 0);
+			}
 
 			if (!empty($boards)) {
 				if (!empty($groupElement['lang'])) {
@@ -622,7 +652,7 @@ if (!getDolGlobalString('MAIN_DISABLE_GLOBAL_WORKBOARD') && getDolGlobalInt('MAI
 					$infoboxMoreCss = 'infobox-haslink';
 				}
 
-				$openedDashBoard .= '<div class="box-flex-item"><div class="box-flex-item-with-margin">'."\n";
+				$openedDashBoard .= '<div class="box-flex-item'.($tmpisempty ? ' hideobject' : '').'" data-workboard="'.dol_escape_htmltag((string) $groupKey).'"><div class="box-flex-item-with-margin">'."\n";
 				$openedDashBoard .= '	<div class="info-box '.$openedDashBoardSize.' '.$infoboxMoreCss.'">'."\n";
 				$openedDashBoard .= '		<span class="info-box-icon bg-infobox-'.$groupKeyLowerCase.'">'."\n";
 				$openedDashBoard .= '		<i class="fa fa-dol-'.$groupKeyLowerCase.'"></i>'."\n";
@@ -860,6 +890,11 @@ if (!getDolGlobalString('MAIN_DISABLE_GLOBAL_WORKBOARD') && getDolGlobalInt('MAI
 
 
 print '<div class="clearboth"></div>';
+
+// Combo to add a widget, under the tiles
+if (!empty($resultboxes['selectboxlist'])) {
+	print '<div class="right marginrightonly margintoponly addwidgetundertiles">'.$resultboxes['selectboxlist'].'</div>';
+}
 
 print '<div class="fichecenter fichecenterbis">';
 
