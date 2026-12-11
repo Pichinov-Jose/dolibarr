@@ -70,19 +70,32 @@ $ok = dol_escape_js($langs->transnoentitiesnoconv('Validate'));
 $cancel = dol_escape_js($langs->transnoentitiesnoconv('Cancel'));
 $token = newToken();
 $geturl = dol_buildpath('/advancedtakepos/ajax/linedesc.php', 1);
+// Editeur de Dolibarr (CKEditor 4, barre d'outils des descriptions de lignes) quand il est installe.
+$ckdir = is_readable(DOL_DOCUMENT_ROOT.'/public/includes/ckeditor/ckeditor/ckeditor.js') ? '/public/includes/ckeditor/ckeditor/' : '/includes/ckeditor/ckeditor/';
+$ck = array(
+	'on' => is_readable(DOL_DOCUMENT_ROOT.$ckdir.'ckeditor.js'),
+	'path' => DOL_URL_ROOT.$ckdir,
+	'config' => dol_buildpath('/theme/'.$conf->theme.'/ckeditor/config.js', 1),
+	'skin' => getDolGlobalString('FCKEDITOR_SKIN', 'moono-lisa'),
+	'lang' => $langs->defaultlang,
+);
 ?>
 (function () {
 	if (window.__advtpLineDescLoaded) { return; }
+	// Message dans la fenetre du module (pas d'alert() natif : sortie du plein ecran sur les caisses Android).
+	function advtpMsg(m) { if (typeof window.advtpAlert === 'function') { window.advtpAlert(m); } else { window.alert(m); } }
 	window.__advtpLineDescLoaded = 1;
 
 	var TOKEN = '<?php echo $token; ?>';
 	var GETURL = '<?php echo $geturl; ?>';
+	var CK = <?php echo json_encode($ck); ?>;
+	var editor = null, lid = null;
 	var html = '';
 	html += '<div id="advtpDesc" class="advtp-overlay">';
-	html += '<div class="advtp-card" style="max-width:560px;text-align:left;">';
+	html += '<div class="advtp-card" style="max-width:860px;width:94%;text-align:left;">';
 	html += '<h3 style="margin-top:0;text-align:center;"><?php echo $title; ?></h3>';
 	html += '<div id="advtpDescLine" class="opacitymedium" style="margin-bottom:6px;text-align:center;"></div>';
-	html += '<textarea id="advtpDescTxt" rows="5" style="width:100%;box-sizing:border-box;font-size:1.1em;padding:8px;"></textarea>';
+	html += '<textarea id="advtpDescTxt" rows="8" style="width:100%;box-sizing:border-box;font-size:1.1em;padding:8px;"></textarea>';
 	html += '<div class="opacitymedium" style="font-size:.85em;margin:4px 0 10px;"><?php echo $hint; ?></div>';
 	html += '<div style="text-align:center;white-space:nowrap;">';
 	html += '<button type="button" id="advtpDescOk" class="advtp-num advtp-ok"><?php echo $ok; ?></button>';
@@ -91,30 +104,72 @@ $geturl = dol_buildpath('/advancedtakepos/ajax/linedesc.php', 1);
 	html += '</div></div>';
 	jQuery('body').append(html);
 
-	function freshToken() {
-		// Le jeton CSRF tourne : le plus recent est dans le fragment #poslines du dernier rendu.
-		var m = (jQuery('#poslines').html() || '').match(/token=([a-f0-9]{32,})/);
-		return m ? m[1] : TOKEN;
-	}
 	function close() { jQuery('#advtpDesc').hide(); }
+
+	/* CKEditor : celui de la page s'il est deja charge, sinon charge a la premiere ouverture. */
+	function withEditor(cb) {
+		if (!CK.on) { cb(null); return; }
+		var make = function () {
+			if (!window.CKEDITOR) { cb(null); return; }
+			if (editor) { cb(editor); return; }
+			editor = window.CKEDITOR.replace('advtpDescTxt', {
+				customConfig: CK.config,
+				toolbar: 'dolibarr_details',
+				toolbarStartupExpanded: true,
+				versionCheck: false,
+				allowedContent: true,
+				height: 280,
+				skin: CK.skin,
+				language: CK.lang,
+				// Fenetres de l'editeur (lien, couleur) au-dessus du voile de la fenetre Description.
+				baseFloatZIndex: 100200,
+				disableNativeSpellChecker: true,
+				on: { instanceReady: function () { cb(editor); } }
+			});
+			editor.on('key', function (e) { if (e.data.keyCode === 27) { close(); e.cancel(); } });
+		};
+		if (window.CKEDITOR) { make(); return; }
+		window.CKEDITOR_BASEPATH = CK.path;
+		jQuery.ajax({ url: CK.path + 'ckeditor.js', dataType: 'script', cache: true }).done(make).fail(function () { cb(null); });
+	}
 
 	window.advtpEditDesc = function () {
 		if (typeof selectedline === 'undefined' || !selectedline || typeof place === 'undefined') {
-			if (typeof window.advtpConfirm === 'function') { window.advtpConfirm('<?php echo $nosel; ?>'); } else { alert('<?php echo $nosel; ?>'); }
+			advtpMsg('<?php echo $nosel; ?>');
 			return;
 		}
-		jQuery.getJSON(GETURL + '?place=' + encodeURIComponent(place) + '&idline=' + selectedline, function (d) {
-			if (!d || !d.ok) { alert((d && d.error) ? d.error : 'Error'); return; }
+		lid = selectedline;
+		jQuery.getJSON(GETURL + '?place=' + encodeURIComponent(place) + '&idline=' + lid, function (d) {
+			if (!d || !d.ok) { advtpMsg((d && d.error) ? d.error : 'Error'); return; }
 			jQuery('#advtpDescLine').text(d.label || '');
-			jQuery('#advtpDescTxt').val(d.desc || '');
 			jQuery('#advtpDesc').css('display', 'flex');
-			var el = document.getElementById('advtpDescTxt');
-			el.focus(); el.setSelectionRange(el.value.length, el.value.length);
+			withEditor(function (ed) {
+				if (ed) {
+					ed.setData(d.desc || '', function () { ed.focus(); });
+					return;
+				}
+				var el = document.getElementById('advtpDescTxt');
+				el.value = d.desc || '';
+				el.focus(); el.setSelectionRange(el.value.length, el.value.length);
+			});
 		});
 	};
 	jQuery(document).on('click', '#advtpDescOk', function () {
-		var txt = jQuery('#advtpDescTxt').val();
-		jQuery('#poslines').load('invoice.php?action=addnote&token=' + freshToken() + '&place=' + encodeURIComponent(place) + '&idline=' + selectedline, { addnote: txt }, function () { close(); });
+		var txt = editor ? editor.getData() : jQuery('#advtpDescTxt').val();
+		var b = this;
+		b.disabled = true;
+		// Jeton CSRF demande juste avant l'enregistrement : il reste valable meme si d'autres pages ont ete ouvertes.
+		jQuery.getJSON(GETURL + '?what=token', function (t) {
+			jQuery.post(GETURL, { action: 'save', token: (t && t.token) ? t.token : TOKEN, place: place, idline: lid, desc: txt }, function (d) {
+				b.disabled = false;
+				if (d && d.ok) {
+					close();
+					if (typeof Refresh === 'function') { Refresh(); }
+				} else {
+					advtpMsg((d && d.error) ? d.error : 'Error');
+				}
+			}, 'json').fail(function (x) { b.disabled = false; advtpMsg('Error ' + x.status); });
+		}).fail(function (x) { b.disabled = false; advtpMsg('Error ' + x.status); });
 	});
 	jQuery(document).on('click', '#advtpDescCancel', close);
 	jQuery(document).on('click', '#advtpDesc', function (e) { if (e.target === this) { close(); } });

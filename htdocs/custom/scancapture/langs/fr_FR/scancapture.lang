@@ -59,6 +59,19 @@ CreateProduct=Créer le produit
 CreatedPending=créé — en attente d'envoi
 PriceFromFamily=vide = prix de la famille
 
+# Totaux de l'inventaire (en-tête de la fiche inventaire)
+SCInvLinesCounted=Lignes comptées / unités
+SCInvLinesCountedTip=Lignes à quantité positive. En plus : %s ligne(s) comptée(s) à 0, %s ligne(s) comptée(s) sans PMP (valorisées à 0).
+SCInvValExpected=Valeur théorique
+SCInvValExpectedTip=Stock attendu des lignes de l'inventaire × PMP de la fiche
+SCInvValCounted=Valeur inventoriée
+SCInvValCountedTip=Quantité comptée × PMP de la fiche (c'est la valeur retenue à la clôture)
+SCInvGap=Écart
+SCInvOutside=Stock hors inventaire
+SCInvOutsideTip=Stock de l'entrepôt sur des produits absents de l'inventaire : la clôture ne le modifie pas. %s produit(s) en positif (%s), %s produit(s) en négatif (%s).
+SCInvShopAfter=Valeur magasin après clôture
+SCInvShopAfterTip=Valeur inventoriée + stock hors inventaire
+
 # Listes (Historique des scans, Associations apprises)
 ScanListMenu=Historique des scans
 ScanAssocMenu=Associations apprises
