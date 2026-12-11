@@ -1,0 +1,79 @@
+/* Copyright (C) 2026	Jose Martinez			<jose.martinez@pichinov.com>
+ *
+ * Pichinov — Mobile : règles propres à l'objet « facture fournisseur » (classe body.rm-obj-supplierinvoice), sous 600 px de large.
+ * Chargé après css/receptionmobile.css (règles communes). Un seul auteur par fichier : la session de cet objet.
+ * Pages : body.rm-obj-supplierinvoice.rm-page-card | .rm-page-list | .rm-page-tab
+ *
+ * 1.3.0 : formulaire d'ajout de ligne, modifier / supprimer des lignes, fichiers joints, boutons d'action, ligne de total
+ * de la liste, onglets Fichiers joints, Notes et Contacts : couche commune (body.rm-shared de css/receptionmobile.css).
+ */
+
+@media (max-width: 600px) {
+
+	/* ===== Fiche : règlements (facture validée) — un règlement par fiche, totaux en libellé / montant ===== */
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards,
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards > tbody {
+		display: block;
+		width: 100% !important;
+		height: auto !important;	/* le thème pose .paymenttable { height: 22px } */
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: baseline;
+		justify-content: space-between;
+		column-gap: 12px;
+		padding: 6px 4px;
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr > td {
+		display: block;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		padding: 2px 0 !important;
+		border: 0 !important;
+		white-space: normal !important;
+		overflow: visible !important;
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr > td:empty,
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr > td.rm-empty,
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr.liste_titre > td:not(:first-child) {
+		display: none !important;
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr.rm-payrow {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		row-gap: 2px;
+		padding: 8px 4px;
+		border-bottom: 1px solid #d0d0d0;
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr.rm-payrow > td {
+		order: 2;
+		text-align: left !important;
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr.rm-payrow > td.rm-payref {
+		order: 0;
+		font-weight: 600;
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr.rm-payrow > td.rm-payamount {
+		order: 1;
+		text-align: right !important;
+		font-weight: 600;
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr.rm-payrow > td.rm-paydelete {
+		order: 3;
+		grid-column: 2;
+		text-align: right !important;
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr.rm-payrow > td.rm-paydelete a {
+		display: inline-block;
+		padding: 8px 14px;
+		font-size: 1.25em;
+	}
+	body.rm-obj-supplierinvoice.rm-page-card table.paymenttable.rm-paycards tr.rm-payrow > td[data-rm-label]::before {
+		content: attr(data-rm-label);
+		display: block;
+		font-size: 0.78em;
+		opacity: 0.65;
+	}
+}

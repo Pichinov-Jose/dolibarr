@@ -198,6 +198,10 @@ if ($action == 'saveparams') {
 		$drawer = array_values(array_unique(array_filter(explode(',', preg_replace('/[^0-9,]/', '', GETPOST('ADVANCEDTAKEPOS_DRAWER_GROUP', 'alphanohtml'))), 'strlen')));
 		$set['ADVANCEDTAKEPOS_DRAWER_GROUP'] = (count($drawer) > 1) ? implode(',', $drawer) : '';
 	}
+	if (GETPOSTISSET('ADVANCEDTAKEPOS_RETURNS_DEFECT_WH')) {
+		$defwh = GETPOSTINT('ADVANCEDTAKEPOS_RETURNS_DEFECT_WH');
+		$set['ADVANCEDTAKEPOS_RETURNS_DEFECT_WH'] = ($defwh > 0 ? $defwh : '');
+	}
 	if (GETPOSTISSET('ADVANCEDTAKEPOS_SAFE_ACCOUNT')) {
 		$safeacc = GETPOSTINT('ADVANCEDTAKEPOS_SAFE_ACCOUNT');
 		$set['ADVANCEDTAKEPOS_SAFE_ACCOUNT'] = ($safeacc > 0 ? $safeacc : '');
@@ -276,6 +280,15 @@ if ($tab == 'lines') {
 	// Niveau promo : l'ecart entre le tarif du client et ce niveau, quand il est inferieur, devient une remise.
 	$promolevels = array(0 => $langs->trans('Disabled')) + $levels;
 	$rows[] = array('AdvTakeposPromoLevel', 'AdvTakeposPromoLevelHelp', $form->selectarray('ADVANCEDTAKEPOS_PROMO_LEVEL', $promolevels, getDolGlobalInt('ADVANCEDTAKEPOS_PROMO_LEVEL'), 0));
+}
+if ($tab == 'payment' && isModEnabled('stock')) {
+	// Retour / echange : entrepot ou vont les articles rendus defectueux (un entrepot dedie, distinct de ceux des caisses).
+	$whs = array(0 => '');
+	$reswh = $db->query("SELECT rowid, ref, lieu FROM ".MAIN_DB_PREFIX."entrepot WHERE entity IN (".getEntity('stock').") AND statut = 1 ORDER BY ref");
+	while ($reswh && ($ow = $db->fetch_object($reswh))) {
+		$whs[(int) $ow->rowid] = $ow->ref.($ow->lieu ? ' - '.$ow->lieu : '');
+	}
+	$rows[] = array('AdvTakeposRtDefectWh', 'AdvTakeposRtDefectWhHelp', $form->selectarray('ADVANCEDTAKEPOS_RETURNS_DEFECT_WH', $whs, getDolGlobalInt('ADVANCEDTAKEPOS_RETURNS_DEFECT_WH'), 0));
 }
 if ($tab == 'payment' && isModEnabled('commande')) {
 	$rows[] = array('AdvTakeposDepositPercent', 'AdvTakeposDepositPercentHelp', '<input type="number" min="1" max="100" name="ADVANCEDTAKEPOS_DEPOSIT_PERCENT" value="'.getDolGlobalInt('ADVANCEDTAKEPOS_DEPOSIT_PERCENT', 30).'" class="width75"> %');

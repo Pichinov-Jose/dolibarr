@@ -88,12 +88,13 @@ class Webhook extends DolibarrApi
 	{
 		$obj_ret = array();
 
-		if (!DolibarrApiAccess::$user->hasRight('webhook', 'webhook_target', 'read')) {
+		if (empty(DolibarrApiAccess::$user->admin)) {
 			throw new RestException(403);
 		}
 
 		$sql = "SELECT t.rowid";
 		$sql .= " FROM ".MAIN_DB_PREFIX."webhook_target as t";
+		$sql .= " WHERE 1 = 1";
 
 		// Add sql filters
 		if ($sqlfilters) {
@@ -167,7 +168,7 @@ class Webhook extends DolibarrApi
 	 */
 	public function post($request_data = null)
 	{
-		if (!DolibarrApiAccess::$user->hasRight('webhook', 'webhook_target', 'write')) {
+		if (empty(DolibarrApiAccess::$user->admin)) {
 			throw new RestException(403);
 		}
 
@@ -208,7 +209,7 @@ class Webhook extends DolibarrApi
 	 */
 	public function put($id, $request_data = null)
 	{
-		if (!DolibarrApiAccess::$user->hasRight('webhook', 'webhook_target', 'write')) {
+		if (empty(DolibarrApiAccess::$user->admin)) {
 			throw new RestException(403);
 		}
 
@@ -241,7 +242,7 @@ class Webhook extends DolibarrApi
 	 */
 	public function delete($id)
 	{
-		if (!DolibarrApiAccess::$user->hasRight('webhook', 'webhook_target', 'delete')) {
+		if (empty(DolibarrApiAccess::$user->admin)) {
 			throw new RestException(403);
 		}
 
@@ -274,7 +275,7 @@ class Webhook extends DolibarrApi
 	 */
 	public function listOfTriggers()
 	{
-		if (!DolibarrApiAccess::$user->hasRight('webhook', 'webhook_target', 'read')) {
+		if (empty(DolibarrApiAccess::$user->admin)) {
 			throw new RestException(403);
 		}
 
@@ -413,8 +414,8 @@ class Webhook extends DolibarrApi
 	 */
 	private function _fetch($rowid, $ref = '')
 	{
-		if (!DolibarrApiAccess::$user->hasRight('webhook', 'webhook_target', 'read')) {
-			throw new RestException(403, 'Access not allowed for login '.DolibarrApiAccess::$user->login.'. No read permission on target.');
+		if (empty(DolibarrApiAccess::$user->admin)) {
+			throw new RestException(403, 'Access not allowed for login '.DolibarrApiAccess::$user->login.'. Only administrators can manage webhooks.');
 		}
 
 		if ($rowid === 0) {

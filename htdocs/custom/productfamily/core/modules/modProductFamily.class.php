@@ -38,11 +38,15 @@ class modProductFamily extends DolibarrModules
 		$this->name = preg_replace('/^mod/i', '', get_class($this));
 		$this->description = 'Familles de produits : famille Kezia (historique) et parent commercial, stock total famille';
 		$this->editor_name = 'Pichinov';
-		$this->version = '1.2.5';
+		$this->version = '1.3.2';
 		$this->const_name = 'MAIN_MODULE_'.strtoupper($this->name);
 		$this->picto = 'product';
 		$this->langfiles = array('productfamily@productfamily');
-		$this->module_parts = array();
+		// Hooks of the product lists of the documents (PRODUCTFAMILY_SEARCH_EXPAND)
+		$this->module_parts = array('hooks' => array('main'));
+		$this->const = array(
+			array('PRODUCTFAMILY_SEARCH_EXPAND', 'chaine', '0', 'Listes de produits des documents : declinaisons a la place des familles sans stock', 0, 'current', 1),
+		);
 		$this->tabs = array('product:+pffamily:PfFamilyTab:productfamily@productfamily:1:/productfamily/tab.php?id=__ID__');
 		$this->rights = array();
 

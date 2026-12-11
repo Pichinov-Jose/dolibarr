@@ -22,6 +22,7 @@ QtyPreparedOrShipped=Quantité préparée ou envoyée
 QtyToShip=Qté. à expédier
 QtyToReceive=Qté à recevoir
 QtyReceived=Qté. reçue
+QtyReceivedInExcess=+%s en trop
 QtyInOtherShipments=Qté dans les autres expéditions
 KeepToShip=Reste à expédier
 KeepToShipShort=Reste

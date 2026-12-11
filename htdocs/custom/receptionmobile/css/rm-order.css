@@ -1,0 +1,15 @@
+/* Copyright (C) 2026	Jose Martinez			<jose.martinez@pichinov.com>
+ *
+ * Pichinov — Mobile : règles propres à l'objet « commande client » (classe body.rm-obj-order), sous 600 px de large.
+ * Chargé après css/receptionmobile.css (règles communes). Un seul auteur par fichier : la session de cet objet.
+ * Pages : body.rm-obj-order.rm-page-card | .rm-page-list | .rm-page-tab
+ *
+ * 1.3.0 : tout ce que ce fichier contenait est passé dans la couche commune (body.rm-shared de css/receptionmobile.css) :
+ * boutons d'action, champs modifiés sur place de l'en-tête, formulaires d'ajout et de modification de ligne (radios,
+ * recherche, prix de revient, dates de service, suggestions), fichiers joints, objets liés, derniers événements,
+ * onglets Contacts, Fichiers joints et Notes, filtres complémentaires de la liste.
+ * N'ajouter ici que ce qui est propre à la commande client.
+ */
+
+@media (max-width: 600px) {
+}

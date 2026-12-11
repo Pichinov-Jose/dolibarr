@@ -282,8 +282,11 @@ class ProductFournisseur extends Product
 		global $langs;
 
 		$this->db = $db;
-		$langs->load("suppliers");
-		$this->reputations = array('-1' => '', 'FAVORITE' => $langs->trans('Favorite'), 'NOTTHGOOD' => $langs->trans('NotTheGoodQualitySupplier'), 'DONOTORDER' => $langs->trans('DoNotOrderThisProductToThisSupplier'));
+		// $langs may be null when called from a page with NOREQUIRETRAN (like viewimage.php)
+		if (is_object($langs)) {
+			$langs->load("suppliers");
+			$this->reputations = array('-1' => '', 'FAVORITE' => $langs->trans('Favorite'), 'NOTTHGOOD' => $langs->trans('NotTheGoodQualitySupplier'), 'DONOTORDER' => $langs->trans('DoNotOrderThisProductToThisSupplier'));
+		}
 	}
 
 	// phpcs:disable PEAR.NamingConventions.ValidFunctionName.ScopeNotCamelCaps
@@ -373,6 +376,82 @@ class ProductFournisseur extends Product
 			$this->db->rollback();
 			return -1;
 		}
+	}
+
+	/**
+	 *  Check that a barcode can be set on a vendor price of this product.
+	 *  By default, a barcode can be used by only one vendor price (same rule as the former unique index
+	 *  uk_product_barcode on barcode + barcode type + entity).
+	 *  With option PRODUCT_SUPPLIER_BARCODE_ALLOW_SAME_PRODUCT, the same barcode can be set on several vendor
+	 *  prices of the same product (for example the manufacturer EAN bought from two vendors), but never on
+	 *  a vendor price of another product nor if it is the barcode of another product.
+	 *
+	 *  @param	string		$barcode			Barcode to check
+	 *  @param	int			$fk_barcode_type	Barcode type
+	 *  @param	int			$excludeid			Id of the vendor price being modified (0 if new)
+	 *  @param	Societe		$fourn				Vendor
+	 *  @param	string		$ref_fourn			Vendor ref
+	 *  @param	float		$qty				Quantity
+	 *  @return	int								>0 if barcode can be used, <0 if not (error is set)
+	 */
+	public function checkSupplierBarcode($barcode, $fk_barcode_type, $excludeid, $fourn, $ref_fourn, $qty)
+	{
+		global $conf, $langs;
+
+		$allowsameproduct = getDolGlobalInt('PRODUCT_SUPPLIER_BARCODE_ALLOW_SAME_PRODUCT');
+
+		$sql = "SELECT pfp.rowid, pfp.fk_product, p.ref";
+		$sql .= " FROM ".$this->db->prefix()."product_fournisseur_price as pfp";
+		$sql .= " LEFT JOIN ".$this->db->prefix()."product as p ON p.rowid = pfp.fk_product";
+		$sql .= " WHERE pfp.barcode = '".$this->db->escape($barcode)."'";
+		$sql .= " AND pfp.entity = ".((int) $conf->entity);
+		if (!$allowsameproduct) {
+			// Same scope as the former unique index: a barcode without type was never checked
+			if (empty($fk_barcode_type)) {
+				return 1;
+			}
+			$sql .= " AND pfp.fk_barcode_type = ".((int) $fk_barcode_type);
+		}
+		if ($excludeid > 0) {
+			$sql .= " AND pfp.rowid <> ".((int) $excludeid);
+		}
+		// The line of the same vendor, vendor ref and quantity is replaced by update_buyprice()
+		$sql .= " AND NOT (pfp.fk_soc = ".((int) $fourn->id)." AND pfp.ref_fourn = '".$this->db->escape($ref_fourn)."' AND pfp.quantity = ".((float) $qty).")";
+
+		$resql = $this->db->query($sql);
+		if (!$resql) {
+			$this->error = $this->db->lasterror();
+			return -1;
+		}
+		while ($obj = $this->db->fetch_object($resql)) {
+			if (!$allowsameproduct || (int) $obj->fk_product != (int) $this->id) {
+				$langs->load("errors");
+				$this->error = $langs->trans("ErrorBarCodeAlreadyUsed").' ('.$barcode.($obj->fk_product != $this->id ? ' - '.$obj->ref : '').')';
+				$this->db->free($resql);
+				return -2;
+			}
+		}
+		$this->db->free($resql);
+
+		if ($allowsameproduct) {
+			// The same barcode on several vendor prices is allowed only for one product: it must not be the barcode of another product
+			$sql = "SELECT p.rowid, p.ref FROM ".$this->db->prefix()."product as p";
+			$sql .= " WHERE p.barcode = '".$this->db->escape($barcode)."' AND p.entity IN (".getEntity('product').") AND p.rowid <> ".((int) $this->id);
+			$resql = $this->db->query($sql);
+			if (!$resql) {
+				$this->error = $this->db->lasterror();
+				return -1;
+			}
+			$obj = $this->db->fetch_object($resql);
+			$this->db->free($resql);
+			if ($obj) {
+				$langs->load("errors");
+				$this->error = $langs->trans("ErrorBarCodeAlreadyUsed").' ('.$barcode.' - '.$obj->ref.')';
+				return -2;
+			}
+		}
+
+		return 1;
 	}
 
 
@@ -525,6 +604,12 @@ class ProductFournisseur extends Product
 			$resql = $this->db->query($sql);
 			$obj = ($resql ? $this->db->fetch_object($resql) : null);
 			$this->product_fourn_price_id = ($obj ? $obj->rowid : 0);
+		}
+
+		// Check the barcode is not used by another vendor price (this was done by a unique index before, see checkSupplierBarcode())
+		if (!empty($barcode) && $this->checkSupplierBarcode($barcode, $fk_barcode_type, (int) $this->product_fourn_price_id, $fourn, $ref_fourn, $qty) < 0) {
+			$this->db->rollback();
+			return -3;
 		}
 
 		if ($this->product_fourn_price_id > 0) {

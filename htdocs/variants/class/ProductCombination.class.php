@@ -5,6 +5,7 @@
  * Copyright (C) 2024-2026	MDW						<mdeweerd@users.noreply.github.com>
  * Copyright (C) 2024-2025  Frédéric France         <frederic.france@free.fr>
  * Copyright (C) 2025       William Mead            <william@m34d.com>
+ * Copyright (C) 2026		Clarisse Ferand			<clarisse.ferand@pichinov.com>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -157,7 +158,7 @@ class ProductCombination
 		$this->variation_weight = $obj->variation_weight;
 		$this->variation_ref_ext = $obj->variation_ref_ext;
 
-		if (getDolGlobalString('PRODUIT_MULTIPRICES')) {
+		if (getDolGlobalString('PRODUIT_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_BY_QTY_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES')) {
 			$this->fetchCombinationPriceLevels();
 		}
 
@@ -291,7 +292,7 @@ class ProductCombination
 		$this->variation_price_percentage = $result->variation_price_percentage;
 		$this->variation_weight = $result->variation_weight;
 
-		if (empty($donotloadpricelevel) && getDolGlobalString('PRODUIT_MULTIPRICES')) {
+		if (empty($donotloadpricelevel) && (getDolGlobalString('PRODUIT_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_BY_QTY_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES'))) {
 			$this->fetchCombinationPriceLevels();
 		}
 
@@ -335,7 +336,7 @@ class ProductCombination
 			$tmp->variation_weight = $result->variation_weight;
 			$tmp->variation_ref_ext = $result->variation_ref_ext;
 
-			if (getDolGlobalString('PRODUIT_MULTIPRICES')) {
+			if (getDolGlobalString('PRODUIT_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_BY_QTY_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES')) {
 				$tmp->fetchCombinationPriceLevels();
 			}
 
@@ -391,7 +392,7 @@ class ProductCombination
 			return -1;
 		}
 
-		if (getDolGlobalString('PRODUIT_MULTIPRICES')) {
+		if (getDolGlobalString('PRODUIT_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_BY_QTY_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES')) {
 			$res = $this->saveCombinationPriceLevels();
 			if ($res < 0) {
 				return -2;
@@ -420,7 +421,7 @@ class ProductCombination
 			return -1;
 		}
 
-		if (getDolGlobalString('PRODUIT_MULTIPRICES')) {
+		if (getDolGlobalString('PRODUIT_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_BY_QTY_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES')) {
 			$res = $this->saveCombinationPriceLevels();
 			if ($res < 0) {
 				return -2;
@@ -516,24 +517,29 @@ class ProductCombination
 	 * Updates the weight of the child product. The price must be updated using Product::updatePrices.
 	 * This method is called by the update() of a product.
 	 *
-	 * @param	Product $parent 	Parent product
-	 * @param	User	$user		Object user
-	 * @return 	int 				>0 if OK, <0 if KO
+	 * @param	Product $parent 		Parent product
+	 * @param	User	$user			Object user
+	 * @param	int		$keepchildprices	1 to keep the prices, the VAT rate and the sale/purchase status of the child product:
+	 *									only its weight (and its label at creation) follow the parent. Used by Product::update()
+	 *									when the option VARIANT_INDEPENDENT_PRICES is enabled.
+	 * @return 	int 					>0 if OK, <0 if KO
 	 */
-	public function updateProperties(Product $parent, User $user)
+	public function updateProperties(Product $parent, User $user, $keepchildprices = 0)
 	{
 		$this->db->begin();
 
 		$child = new Product($this->db);
 		$child->fetch($this->fk_product_child);
 
-		$child->price_autogen = $parent->price_autogen;
+		if (!$keepchildprices) {
+			$child->price_autogen = $parent->price_autogen;
+		}
 		$child->weight = $parent->weight;
-		// Only when Parent Status are updated
-		if (is_object($parent->oldcopy) && !empty($parent->oldcopy->id) && ($parent->status != $parent->oldcopy->status)) {
+		// Only when Parent Status are updated, and not when the variant keeps its own prices and status
+		if (!$keepchildprices && is_object($parent->oldcopy) && !empty($parent->oldcopy->id) && ($parent->status != $parent->oldcopy->status)) {
 			$child->status = $parent->status;
 		}
-		if (is_object($parent->oldcopy) && !empty($parent->oldcopy->id) && ($parent->status_buy != $parent->oldcopy->status_buy)) {
+		if (!$keepchildprices && is_object($parent->oldcopy) && !empty($parent->oldcopy->id) && ($parent->status_buy != $parent->oldcopy->status_buy)) {
 			$child->status_buy = $parent->status_buy;
 		}
 
@@ -551,11 +557,17 @@ class ProductCombination
 
 
 		if ($child->update($child->id, $user) > 0) {
+			// The variant keeps its own prices and VAT rate (option VARIANT_INDEPENDENT_PRICES): nothing is recalculated from the parent
+			if ($keepchildprices) {
+				$this->db->commit();
+				return 1;
+			}
+
 			$new_vat = $parent->tva_tx;
 			$new_npr = $parent->tva_npr;
 
 			// MultiPrix
-			if (getDolGlobalString('PRODUIT_MULTIPRICES')) {
+			if (getDolGlobalString('PRODUIT_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_BY_QTY_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES')) {
 				$produit_multiprices_limit = getDolGlobalInt('PRODUIT_MULTIPRICES_LIMIT');
 				for ($i = 1; $i <= $produit_multiprices_limit; $i++) {
 					if ((isset($parent->multiprices[$i]) && $parent->multiprices[$i] != '') || isset($this->combination_price_levels[$i]->variation_price)) {
@@ -694,6 +706,21 @@ class ProductCombination
 		require_once DOL_DOCUMENT_ROOT.'/variants/class/ProductAttribute.class.php';
 		require_once DOL_DOCUMENT_ROOT.'/variants/class/ProductAttributeValue.class.php';
 
+		// Attribute values used by the variants (which are to sell) of this parent product
+		$usedvalues = array();
+		$sql = "SELECT DISTINCT c2v.fk_prod_attr_val";
+		$sql .= " FROM ".MAIN_DB_PREFIX."product_attribute_combination2val c2v";
+		$sql .= " INNER JOIN ".MAIN_DB_PREFIX."product_attribute_combination c ON c2v.fk_prod_combination = c.rowid";
+		$sql .= " INNER JOIN ".MAIN_DB_PREFIX."product p ON p.rowid = c.fk_product_child";
+		$sql .= " WHERE c.fk_product_parent = ".((int) $productid);
+		$sql .= " AND p.tosell = 1";
+		$resql = $this->db->query($sql);
+		if ($resql) {
+			while ($obj = $this->db->fetch_object($resql)) {
+				$usedvalues[(int) $obj->fk_prod_attr_val] = true;
+			}
+		}
+
 		// Attributes
 		// Select all unique attributes of the variants (which are to sell) of a given parent product.
 		$sql = "SELECT DISTINCT c2v.fk_prod_attr, a.position";
@@ -725,6 +752,9 @@ class ProductCombination
 			$attrval = new ProductAttributeValue($this->db);
 			// fetch only the used values of this attribute
 			foreach ($attrval->fetchAllByProductAttribute($attr->id, true) as $val) {
+				if (empty($usedvalues[(int) $val->id])) {
+					continue;
+				}
 				$tmpValue = new stdClass();
 				$tmpValue->id = $val->id;
 				$tmpValue->fk_product_attribute = $val->fk_product_attribute;
@@ -857,7 +887,7 @@ class ProductCombination
 				$price_impact[1] += (float) price2num($variations[$currcombattr][$currcombval]['price']);
 
 				// Manage Price levels
-				if (getDolGlobalString('PRODUIT_MULTIPRICES')) {
+				if (getDolGlobalString('PRODUIT_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_BY_QTY_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES')) {
 					$produit_multiprices_limit = getDolGlobalString('PRODUIT_MULTIPRICES_LIMIT');
 					for ($i = 2; $i <= $produit_multiprices_limit; $i++) {
 						$price_impact[$i] += (float) price2num($variations[$currcombattr][$currcombval]['price']);
@@ -882,7 +912,7 @@ class ProductCombination
 		$newcomb->variation_ref_ext = $this->db->escape($ref_ext);
 
 		// Init price level
-		if (getDolGlobalString('PRODUIT_MULTIPRICES')) {
+		if (getDolGlobalString('PRODUIT_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_BY_QTY_MULTIPRICES') || getDolGlobalString('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES')) {
 			$produit_multiprices_limit = getDolGlobalInt('PRODUIT_MULTIPRICES_LIMIT');
 			for ($i = 1; $i <= $produit_multiprices_limit; $i++) {
 				$productCombinationLevel = new ProductCombinationLevel($this->db);
@@ -1013,7 +1043,7 @@ class ProductCombination
 			$variation_price_percentage = $combinationObject->variation_price_percentage;
 			$variation_price = $combinationObject->variation_price;
 
-			if (getDolGlobalInt('PRODUIT_MULTIPRICES') && getDolGlobalInt('PRODUIT_MULTIPRICES_LIMIT') > 1) {
+			if ((getDolGlobalInt('PRODUIT_MULTIPRICES') || getDolGlobalInt('PRODUIT_CUSTOMER_PRICES_BY_QTY_MULTIPRICES') || getDolGlobalInt('PRODUIT_CUSTOMER_PRICES_AND_MULTIPRICES')) && getDolGlobalInt('PRODUIT_MULTIPRICES_LIMIT') > 1) {
 				$variation_price_percentage = [ ];
 				$variation_price = [ ];
 

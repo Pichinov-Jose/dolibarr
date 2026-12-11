@@ -10,6 +10,7 @@
  * Copyright (C) 2024-2025  Frédéric France     <frederic.france@free.fr>
  * Copyright (C) 2025       Lenin Rivas			<lenin.rivas777@gmail.com>
  * Copyright (C) 2026		MDW					<mdeweerd@users.noreply.github.com>
+ * Copyright (C) 2026		Jose Martinez			<jose.martinez@pichinov.com>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -148,7 +149,14 @@ print '<th class="linecolqty right">'.$langs->trans('Qty').'</th>';
 
 //ShippableStatus
 if ($object->element == 'commande' && isModEnabled('stock') && isModEnabled('shipping') && !getDolGlobalString('ORDER_DISABLE_SHIPPABLE_ICON_ON_CARD') && ($object->status > 0 && $object->status < 3)) {
-	print '<th class="linecolstock center" style="width: 30px;">'.$langs->trans("ShippableStatus").'</th>';
+	$langs->load("stocks");
+	print '<th class="linecolstock center nowraponall" title="'.dol_escape_htmltag($langs->trans("Stock").' / '.$langs->trans("VirtualStock")).'">'.$langs->trans("ShippableStatus").'</th>';
+}
+
+// Received / to receive on a supplier order being or already received: same condition as in objectline_view.tpl.php
+if ($object->element == 'order_supplier' && isModEnabled('stock') && in_array((int) $object->status, array(3, 4, 5))) {	// 3 = ordered, 4 = received partially, 5 = received completely
+	$langs->load("sendings");
+	print '<th class="linecolreceived right nowraponall" title="'.dol_escape_htmltag($langs->trans("QtyReceived").' / '.$langs->trans("QtyToReceive")).'">'.$langs->trans("QtyReceived").'</th>';
 }
 
 // Unit

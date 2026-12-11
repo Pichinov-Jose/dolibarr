@@ -117,7 +117,7 @@ function scIsValidEan13($ean)
 /**
  * Associate a scanned EAN to an existing product following the agreed write rules:
  * never overwrite a non-empty code; valid+free EAN13 -> product.barcode (type 2);
- * the supplier price barcode is filled too when one line is empty and the code is on no other line;
+ * the empty supplier price lines get it too, within the scope of ProductFournisseur::checkSupplierBarcode();
  * nothing written yet -> ean_kezia if empty. Always log in llx_scan_assoc.
  *
  * @param DoliDB $db DB
@@ -155,15 +155,27 @@ function scAssocEan($db, $user, $fk_product, $ean)
 		}
 	}
 	// the manufacturer EAN is also the supplier barcode (supplier product list, synchronisations), even when
-	// it became the product barcode — on one line only: uk_product_barcode makes a code unique across the
-	// whole supplier price table, whatever the product
+	// it became the product barcode. Same scope as ProductFournisseur::checkSupplierBarcode(): with
+	// PRODUCT_SUPPLIER_BARCODE_ALLOW_SAME_PRODUCT the code goes on every empty supplier line of this product
+	// (one EAN bought from several vendors) but never if another product uses it; without the option the
+	// unique index uk_product_barcode allows one supplier line in the whole table
 	$short = (strlen($ean) == 13 && $ean[0] === '0') ? substr($ean, 1) : $ean;
-	$resql = $db->query("SELECT COUNT(*) AS n FROM ".MAIN_DB_PREFIX."product_fournisseur_price WHERE barcode IN ('".$e."', '".$db->escape($short)."')");
+	$codes = "'".$e."', '".$db->escape($short)."'";
+	$allowSame = getDolGlobalInt('PRODUCT_SUPPLIER_BARCODE_ALLOW_SAME_PRODUCT');
+	$resql = $db->query("SELECT COUNT(*) AS n FROM ".MAIN_DB_PREFIX."product_fournisseur_price WHERE barcode IN (".$codes.")".($allowSame ? " AND fk_product <> ".((int) $fk_product) : ""));
 	$taken = $resql ? (int) $db->fetch_object($resql)->n : 1;
+	if (!$taken && $allowSame) {
+		$resql = $db->query("SELECT COUNT(*) AS n FROM ".MAIN_DB_PREFIX."product WHERE barcode IN (".$codes.") AND rowid <> ".((int) $fk_product));
+		$taken = $resql ? (int) $db->fetch_object($resql)->n : 1;
+	}
 	if (!$taken) {
-		$resql = $db->query("SELECT rowid FROM ".MAIN_DB_PREFIX."product_fournisseur_price WHERE fk_product = ".((int) $fk_product)." AND (barcode IS NULL OR barcode = '') ORDER BY rowid LIMIT 1");
-		$obj = $resql ? $db->fetch_object($resql) : null;
-		if ($obj && $db->query("UPDATE ".MAIN_DB_PREFIX."product_fournisseur_price SET barcode = '".$e."', fk_barcode_type = ".(strlen($ean) == 8 ? 1 : 2)." WHERE rowid = ".((int) $obj->rowid)." AND (barcode IS NULL OR barcode = '')") && $written == 'assoc_only') {
+		$sql = "UPDATE ".MAIN_DB_PREFIX."product_fournisseur_price SET barcode = '".$e."', fk_barcode_type = ".(strlen($ean) == 8 ? 1 : 2);
+		$sql .= " WHERE fk_product = ".((int) $fk_product)." AND (barcode IS NULL OR barcode = '')";
+		if (!$allowSame) {
+			$sql .= " ORDER BY rowid LIMIT 1";
+		}
+		$resup = $db->query($sql);
+		if ($resup && $db->affected_rows($resup) > 0 && $written == 'assoc_only') {
 			$written = 'pfp';
 		}
 	}
@@ -263,6 +275,7 @@ function scProductHasEan($db, $pid)
  */
 function scInheritFromParent($db, $user, $pid, $parent_id, $newref)
 {
+	// (the selling price itself is aligned on level 1 by scSyncLevel1() at the end of each creation path)
 	// physical + accounting + misc columns
 	$db->query("UPDATE ".MAIN_DB_PREFIX."product p JOIN ".MAIN_DB_PREFIX."product par ON par.rowid = ".((int) $parent_id)."
 		SET p.weight = par.weight, p.weight_units = par.weight_units,
@@ -293,6 +306,42 @@ function scInheritFromParent($db, $user, $pid, $parent_id, $newref)
 	$db->query("INSERT INTO ".MAIN_DB_PREFIX."product_fournisseur_price (datec, tms, fk_product, fk_soc, ref_fourn, price, quantity, unitprice, tva_tx, entity, fk_user, multicurrency_price, multicurrency_unitprice, multicurrency_tx, multicurrency_code)
 		SELECT NOW(), NOW(), ".((int) $pid).", pfp.fk_soc, '".$db->escape($newref)."', pfp.price, pfp.quantity, pfp.unitprice, pfp.tva_tx, 1, ".((int) $user->id).", pfp.multicurrency_price, pfp.multicurrency_unitprice, pfp.multicurrency_tx, pfp.multicurrency_code
 		FROM ".MAIN_DB_PREFIX."product_fournisseur_price pfp WHERE pfp.fk_product = ".((int) $parent_id)." ORDER BY pfp.quantity ASC, pfp.rowid ASC LIMIT 1");
+}
+
+/**
+ * Align the level 1 selling price on the product price (multiprices).
+ *
+ * @param DoliDB $db DB
+ * @param User $user User
+ * @param int $pid Product id
+ * @return int 1 if updated, 0 if nothing to do, -1 if KO
+ */
+function scSyncLevel1($db, $user, $pid)
+{
+	// With several price levels (PRODUIT_MULTIPRICES), the price that counts is the level 1 row of
+	// llx_product_price, not llx_product.price_ttc. Product::create() writes that row with the empty
+	// multiprices (0), and the prices set afterwards by SQL (parent inheritance) never reach it: the product
+	// then sells at 0 (2 970 products on 09/11/2026). Align level 1 on the product price, idempotent.
+	if (!getDolGlobalString('PRODUIT_MULTIPRICES')) {
+		return 0;
+	}
+	$resql = $db->query("SELECT price, price_ttc, price_base_type, tva_tx FROM ".MAIN_DB_PREFIX."product WHERE rowid = ".((int) $pid));
+	$o = $resql ? $db->fetch_object($resql) : null;
+	if (!$o || (float) $o->price_ttc <= 0) {
+		return 0;
+	}
+	$resql = $db->query("SELECT price_ttc FROM ".MAIN_DB_PREFIX."product_price WHERE fk_product = ".((int) $pid)." AND price_level = 1 ORDER BY rowid DESC LIMIT 1");
+	$l = $resql ? $db->fetch_object($resql) : null;
+	if ($l && abs((float) $l->price_ttc - (float) $o->price_ttc) < 0.005) {
+		return 0;
+	}
+	require_once DOL_DOCUMENT_ROOT.'/product/class/product.class.php';
+	$p = new Product($db);
+	if ($p->fetch((int) $pid) <= 0) {
+		return -1;
+	}
+	$base = ($o->price_base_type == 'HT') ? 'HT' : 'TTC';
+	return ($p->updatePrice($base == 'TTC' ? (float) $o->price_ttc : (float) $o->price, $base, $user, (float) $o->tva_tx, 0, 1) > 0) ? 1 : -1;
 }
 
 /**

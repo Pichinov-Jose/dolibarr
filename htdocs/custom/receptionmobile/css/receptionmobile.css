@@ -1,0 +1,1042 @@
+/* Copyright (C) 2026	Jose Martinez			<jose.martinez@pichinov.com>
+ *
+ * Pichinov — Mobile (module receptionmobile) : règles COMMUNES sous 600 px de large.
+ * Les classes du body sont posées par js/receptionmobile.js selon l'adresse de la page :
+ *   rm-on (page prise en charge), rm-obj-<objet>, rm-page-card | rm-page-list | rm-page-tab, rm-doc (document à lignes).
+ * Objets : reception, order, supplierorder, invoice, supplierinvoice, shipment, product.
+ * Ce fichier est tenu par la session « Réceptions erpdev PecheCenter » ; chaque objet a son propre fichier
+ * css/rm-<objet>.css (une session par objet), chargé après celui-ci.
+ * Les libellés des cellules (data-rm-label) viennent de l'en-tête du tableau (script).
+ * En fin de fichier : la couche commune (body.rm-shared), blocs présents sur tous les objets.
+ */
+
+/* Bouton « Filtres » des tableaux en fiches (couche commune) : sur ordinateur, les filtres restent affichés */
+body a.rm-cardsfilter {
+	display: none;
+}
+
+@media (max-width: 600px) {
+
+	/* ===== Fiche réception : une fiche par ligne ===== */
+	body.rm-doc.rm-page-card #tablelines,
+	body.rm-doc.rm-page-card #tablelines > tbody,
+	body.rm-doc.rm-page-card #tablelines > thead {
+		display: block;
+		width: 100% !important;
+	}
+	/* Only the box of the lines: the other tables of the card (linked objects, last events…) keep their own scroll */
+	body.rm-doc.rm-page-card .div-table-responsive-no-min:has(> #tablelines),
+	body.rm-doc.rm-page-card .div-table-responsive-no-min:has(> form > #tablelines) {
+		overflow-x: visible;
+	}
+	body.rm-doc.rm-page-card #tablelines tr.liste_titre {
+		display: none;
+	}
+	body.rm-doc.rm-page-card #tablelines tr {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: 12px;
+		row-gap: 4px;
+		padding: 10px 8px;
+		border-bottom: 1px solid #d0d0d0;
+	}
+	body.rm-doc.rm-page-card #tablelines tr > td {
+		display: block;
+		justify-self: stretch;
+		margin: 0 !important;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		padding: 2px 0 !important;
+		border: 0 !important;
+		text-align: left !important;
+		white-space: normal !important;
+		overflow: visible !important;
+		height: auto !important;
+	}
+	body.rm-doc.rm-page-card #tablelines tr > td[data-rm-label]::before {
+		content: attr(data-rm-label);
+		display: block;
+		font-size: 0.78em;
+		opacity: 0.65;
+		margin-bottom: 1px;
+	}
+	body.rm-doc.rm-page-card #tablelines tr > td.linecoldescription {
+		grid-column: 1 / -1;
+		font-weight: 600;
+	}
+	body.rm-doc.rm-page-card #tablelines tr > td.linecolwarehouse {
+		grid-column: 1 / -1;
+	}
+	body.rm-doc.rm-page-card #tablelines tr > td.linecolmove,
+	body.rm-doc.rm-page-card #tablelines tr > td.rm-empty {
+		display: none !important;	/* glisser-déposer inutilisable au doigt ; cellules vides des lignes saisies */
+	}
+	/* Boutons modifier / supprimer en bas de la fiche de ligne */
+	body.rm-doc.rm-page-card #tablelines tr > td.linecoledit,
+	body.rm-doc.rm-page-card #tablelines tr > td.linecoldelete,
+	body.rm-doc.rm-page-card #tablelines tr > td.linecolmove { order: 90; }
+	/* Réception : réf. fournisseur et prix, puis quantité et lot, puis entrepôt, puis les boutons */
+	body.mod-reception.page-card #tablelines tr > td.linecolrefsupplier { order: 1; }
+	body.mod-reception.page-card #tablelines tr > td.linecolcostprice,
+	body.mod-reception.page-card #tablelines tr > td.linecoluht { order: 2; }
+	body.mod-reception.page-card #tablelines tr > td.linecolqty { order: 3; }
+	body.mod-reception.page-card #tablelines tr > td.linecolbatch { order: 4; }
+	body.mod-reception.page-card #tablelines tr > td.linecolwarehouse { order: 5; }
+	body.mod-reception.page-card #tablelines tr > td.linecoledit,
+	body.mod-reception.page-card #tablelines tr > td.linecoldelete { order: 6; }
+	/* Ligne de saisie d'une réception : entrepôt et lot avant la quantité, « Ajouter » juste sous la quantité, pour qu'il
+	   reste visible au-dessus du pavé numérique du DT50 (le script fait défiler la page quand le pavé s'ouvre) */
+	body.mod-reception.page-card #tablelines tr.rm-createrow > td.linecolwarehouse,
+	body.mod-reception.page-card #tablelines tr.rm-createrow > td.linecolbatch { order: 2; }
+	body.mod-reception.page-card #tablelines tr.rm-createrow > td.linecolqty,
+	body.mod-reception.page-card #tablelines tr.rm-createrow > td.linecoledit { order: 3; }
+	/* Code-barres lu dans la quantité puis Entrée ou « Ajouter » : le champ se vide et s'entoure de rouge, la quantité est à retaper */
+	body.mod-reception.page-card #tablelines tr.rm-createrow input.rm-qtyrefused {
+		outline: 3px solid #c0392b;
+		outline-offset: 1px;
+	}
+	/* Bas de fiche : bloc « Générer un document » sans débordement */
+	body.rm-doc.rm-page-card table.formdoc {
+		width: 100% !important;
+		table-layout: fixed;
+	}
+	body.rm-doc.rm-page-card table.formdoc td {
+		word-break: break-word;
+	}
+	body.rm-doc.rm-page-card table.formdoc select {
+		max-width: 100%;
+	}
+	/* Boutons modifier / supprimer : cibles tactiles plus grandes */
+	body.rm-doc.rm-page-card #tablelines tr > td.linecoledit a,
+	body.rm-doc.rm-page-card #tablelines tr > td.linecoldelete a {
+		display: inline-block;
+		padding: 8px 14px;
+		font-size: 1.25em;
+	}
+
+	/* ===== Menu « +N » des onglets : liens à la taille du doigt (20 px → environ 40 px), toutes les pages prises en charge ===== */
+	body.rm-on div.popuptabset a,
+	body.rm-on div.popuptab a {
+		display: block;
+		padding: 10px 6px;
+	}
+
+	/* ===== Formulaire d'ajout ou de modification de ligne : une colonne ===== */
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow,
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow {
+		background: #f4f6f8;
+		padding: 12px 8px;
+	}
+	/* Champs de saisie (certains n'ont pas d'attribut type, comme la réf. fournisseur) */
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow input:not([type]),
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow input[type=text],
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow input[type=number],
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow select,
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow input:not([type]),
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow input[type=text],
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow input[type=number],
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow select {
+		width: 100% !important;
+		max-width: none !important;
+		box-sizing: border-box;
+		font-size: 16px;
+		min-height: 38px;
+	}
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow .select2-container,
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow .select2-container {
+		width: 100% !important;
+		max-width: none !important;
+	}
+	/* Choix « Ligne libre » : passe à la ligne au lieu de déborder */
+	/* The radio button also has the class prod_entry_mode_free: only the span holding it and the type list */
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_free {
+		white-space: normal !important;
+		display: flex;
+		flex-wrap: nowrap !important;
+		align-items: center;
+		gap: 6px;
+		width: 100%;
+	}
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_free select {
+		flex: 1;
+		min-width: 0 !important;
+		width: auto !important;
+	}
+	/* Recherche produit + filtre + bouton « + » de création : sur une ligne qui peut se replier, sans déborder */
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow span.nowraponall {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 4px;
+		max-width: 100%;
+		white-space: normal !important;
+	}
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_predef {
+		display: flex;
+		flex: 1 1 100%;
+		align-items: center;
+		gap: 4px;
+		min-width: 0;
+	}
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow input[id^="search_idprod"] {
+		flex: 1 1 auto;
+		width: auto !important;
+		min-width: 0 !important;
+		display: inline-block;
+	}
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow td.linecoldescription,
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow td.linecoledit,
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow td.linecoldescription,
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow td:first-child,
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow td:last-child {
+		grid-column: 1 / -1;
+	}
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow td.linecoledit input[type=submit],
+	body.rm-doc.rm-page-card #tablelines tr.rm-createrow td.linecoledit button,
+	body.rm-doc.rm-page-card #tablelines tr.rm-editrow input[type=submit] {
+		width: 100% !important;
+		max-width: none !important;
+		padding: 12px !important;
+		font-size: 1.1em;
+		margin: 4px 0 !important;
+		box-sizing: border-box;
+	}
+	/* Éditeur de description replié par défaut (voir le lien posé par le script) */
+	body.rm-doc.rm-page-card #tablelines .rm-deschidden {
+		display: none !important;
+	}
+	body.rm-doc.rm-page-card #tablelines a.rm-desctoggle {
+		display: inline-block;
+		margin: 6px 0;
+		font-weight: normal;
+	}
+
+	/* Bouton « Lignes » pour sauter l'en-tête de la fiche */
+	body.rm-doc.rm-page-card a.rm-golines {
+		position: fixed;
+		right: 12px;
+		bottom: 16px;
+		z-index: 900;
+		padding: 10px 16px;
+		border-radius: 22px;
+		background: #263c5c;
+		color: #fff !important;
+		box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35);
+		text-decoration: none;
+		font-weight: 600;
+	}
+
+	/* Popups avec une page (Nouveau produit, prix fournisseur) : plein écran */
+	body.rm-on .ui-dialog.rm-fullscreen {
+		position: fixed !important;
+		top: 0 !important;
+		left: 0 !important;
+		right: 0 !important;
+		bottom: 0 !important;
+		width: auto !important;
+		height: auto !important;
+		max-width: none !important;
+		max-height: none !important;
+		box-sizing: border-box;
+		z-index: 1001 !important;
+	}
+	body.rm-on .ui-dialog.rm-fullscreen .ui-dialog-content {
+		width: 100% !important;
+		height: calc(100vh - 52px) !important;
+		height: calc(100dvh - 52px) !important;
+		max-height: none !important;
+		padding: 0 !important;
+		box-sizing: border-box;
+	}
+	body.rm-on .ui-dialog.rm-fullscreen iframe {
+		width: 100% !important;
+		height: 100% !important;
+	}
+
+	/* ===== Liste des réceptions : une fiche par réception ===== */
+	body.rm-on.rm-page-list table.liste,
+	body.rm-on.rm-page-list table.liste > tbody {
+		display: block;
+		width: 100% !important;
+	}
+	body.rm-on.rm-page-list .div-table-responsive {
+		overflow-x: visible;
+	}
+	body.rm-on.rm-page-list table.liste tr.liste_titre:not(.liste_titre_filter) {
+		display: none;
+	}
+	body.rm-on.rm-page-list table.liste tr.liste_titre_filter {
+		display: none;
+	}
+	body.rm-on.rm-page-list table.liste.rm-showfilters tr.liste_titre_filter {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 6px 12px;
+		padding: 8px;
+		background: #f4f6f8;
+	}
+	body.rm-on.rm-page-list table.liste tr.oddeven {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: 12px;
+		row-gap: 2px;
+		padding: 10px 8px;
+		border-bottom: 1px solid #d0d0d0;
+	}
+	body.rm-on.rm-page-list table.liste tr.oddeven > td,
+	body.rm-on.rm-page-list table.liste tr.liste_titre_filter > td {
+		display: block;
+		justify-self: stretch;
+		margin: 0 !important;
+		height: auto !important;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		padding: 2px 0 !important;
+		border: 0 !important;
+		text-align: left !important;
+		white-space: normal !important;
+		overflow: visible !important;
+	}
+	body.rm-on.rm-page-list table.liste tr.liste_titre_filter input[type=text],
+	body.rm-on.rm-page-list table.liste tr.liste_titre_filter select,
+	body.rm-on.rm-page-list table.liste tr.liste_titre_filter .select2-container {
+		width: 100% !important;
+		max-width: none !important;
+		box-sizing: border-box;
+		font-size: 16px;
+	}
+	body.rm-on.rm-page-list table.liste tr > td[data-rm-label]::before {
+		content: attr(data-rm-label);
+		display: block;
+		font-size: 0.78em;
+		opacity: 0.65;
+	}
+	body.rm-on.rm-page-list table.liste tr > td.rm-wide {
+		grid-column: 1 / -1;
+	}
+	body.rm-on.rm-page-list table.liste tr > td.rm-main {
+		grid-column: 1 / -1;
+		font-weight: 600;
+		font-size: 1.05em;
+	}
+	body.rm-on.rm-page-list table.liste tr > td.rm-empty,
+	body.rm-on.rm-page-list table.liste tr > td.rm-hide {
+		display: none !important;
+	}
+	body.rm-on.rm-page-list a.rm-filtertoggle {
+		display: inline-block;
+		margin: 6px 0 8px 0;
+	}
+
+	/* =====================================================================================================
+	 * COUCHE COMMUNE (body.rm-shared) : blocs présents sur tous les objets. Le script commun pose rm-shared pour les
+	 * réceptions et pour chaque objet dont le script l'active (PichinovMobile.shared = true) ; ?rmshared=1 la prévisualise.
+	 * Reprise des meilleures versions écrites par objet le 26/11 (commande, facture, commande et facture fournisseur,
+	 * expédition, produit). Classes posées par js/receptionmobile.js.
+	 * ===================================================================================================== */
+
+	/* ----- Boutons d'action : deux par ligne, cibles au doigt ----- */
+	body.rm-shared div.tabsAction {
+		display: flex;
+		flex-wrap: wrap;
+		justify-content: stretch;
+		gap: 8px;
+		margin: 16px 0;
+	}
+	body.rm-shared div.tabsAction > .butAction,
+	body.rm-shared div.tabsAction > .butActionRefused,
+	body.rm-shared div.tabsAction > .butActionDelete,
+	body.rm-shared div.tabsAction > .inline-block > .butAction,
+	body.rm-shared div.tabsAction > a,
+	body.rm-shared div.tabsAction > span {
+		flex: 1 1 40%;
+		margin: 0 !important;
+		min-height: 40px;
+		box-sizing: border-box;
+		text-align: center;
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+	}
+
+	/* ----- En-tête de la fiche : champ modifié sur place (crayon) borné à la place restante à côté du libellé ;
+	   select2 lui donne sinon la largeur de son option la plus longue ----- */
+	body.rm-shared.rm-page-card .fichecenter table.tableforfield td form .select2-container,
+	body.rm-shared.rm-page-card .fichecenter table.tableforfield td form select,
+	body.rm-shared.rm-page-card .fichecenter table.tableforfield td form input[type="text"] {
+		max-width: calc(100vw - 200px) !important;
+	}
+	body.rm-shared.rm-page-card .fichecenter table.tableforfield td form input[type="submit"] {
+		min-height: 40px;
+		padding-left: 14px !important;
+		padding-right: 14px !important;
+		margin-top: 4px;
+	}
+
+	/* ----- Lignes enregistrées : modifier et supprimer sur leur propre rangée, en bas de la fiche ----- */
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr:not(.rm-createrow):not(.rm-editrow) > td.linecoledit {
+		order: 90;
+		grid-column: 1;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr:not(.rm-createrow):not(.rm-editrow) > td.linecoldelete {
+		order: 91;
+		grid-column: 2;
+		text-align: right !important;
+	}
+	/* Ligne en modification : Enregistrer / Annuler en bas ; champs en 16 px (pas de zoom au toucher) */
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-editrow > td:last-child {
+		order: 90;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-editrow input:not([type="hidden"]):not([type="submit"]):not([type="checkbox"]):not([type="radio"]),
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-editrow select {
+		font-size: 16px;
+		min-height: 38px;
+	}
+
+	/* ----- Formulaire d'ajout de ligne ----- */
+	/* Ligne libre / article prédéfini : boutons radio à leur taille (la règle .prod_entry_mode_free vise aussi le
+	   bouton radio, qui porte la même classe que son conteneur) */
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow input.prod_entry_mode_free,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow input.prod_entry_mode_predef {
+		display: inline-block !important;
+		flex: 0 0 auto;
+		width: 22px !important;
+		height: 22px;
+		min-height: 0;
+		margin: 0 6px 0 0;
+	}
+	/* Le thème fixe la hauteur des deux choix (26 px) : la liste et la recherche (38 px) débordaient l'une sur l'autre */
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_free,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_predef {
+		height: auto !important;
+		min-height: 40px;
+		align-items: center;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_free > label {
+		flex: 1 1 auto;
+		min-width: 0;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_free > label > select {
+		width: 100% !important;
+		min-width: 0 !important;
+	}
+	/* Article prédéfini : radio, recherche, filtre de recherche, bouton « + » sur une ligne sans débordement */
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow td.linecoldescription > span.nowraponall:not(.prod_entry_mode_free) {
+		display: block;
+		white-space: normal !important;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow td.linecoldescription > span.nowraponall:not(.prod_entry_mode_free) > br,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow td.linecoldescription > br {
+		display: none;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_predef {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		width: 100%;
+		padding-top: 10px;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_predef > label {
+		flex: 0 0 auto;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow #search_idprod,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow #search_idprodfournprice,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_predef > .select2-container {
+		flex: 1 1 auto;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_predef > .psp-scope,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow span.prod_entry_mode_predef > #dropdownAddProductAndService {
+		flex: 0 0 auto;
+		position: relative;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow .psp-scope-btn {
+		min-width: 40px;
+		min-height: 40px;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow #dropdownAddProductAndServiceLink {
+		display: inline-flex;
+		align-items: center;
+		justify-content: center;
+		min-width: 40px;
+		min-height: 40px;
+		font-size: 1.3em;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow #dropdownAddProductAndServiceLink .paddingleft {
+		padding-left: 0;
+	}
+	/* Menus déroulants (« Nouveau produit », portée de la recherche) : ouverts vers la gauche, dans l'écran */
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow #dropdownAddProductAndService .dropdown-menu,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow .psp-scope-menu {
+		left: auto !important;
+		right: 0 !important;
+		max-width: calc(100vw - 24px);
+	}
+	/* Prix de revient (choix du prix d'achat + montant) : pleine largeur, côte à côte */
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow > td.margininfos,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-editrow > td.margininfos {
+		grid-column: 1 / -1;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr > td.margininfos[data-rm-label]::before {
+		flex: 0 0 100%;
+		margin-bottom: 0;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow > td.margininfos select,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-editrow > td.margininfos select {
+		flex: 2 1 0;
+		width: auto !important;
+		min-width: 0 !important;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-createrow > td.margininfos input,
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr.rm-editrow > td.margininfos input {
+		flex: 1 1 0;
+		width: auto !important;
+		min-width: 0 !important;
+	}
+	/* Dates d'un service à durée limitée : toute la largeur, champs à la taille du doigt */
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr#trlinefordates > td {
+		grid-column: 1 / -1;
+		line-height: 2.6em;
+	}
+	body.rm-shared.rm-doc.rm-page-card #tablelines tr#trlinefordates input.maxwidthdate {
+		width: 8.5em !important;
+		max-width: none !important;
+		font-size: 16px;
+		min-height: 38px;
+		box-sizing: border-box;
+	}
+	/* Suggestions de la recherche produit (jQuery UI, rattachées au body) : sur la largeur de l'écran, textes repliés
+	   (le menu prenait la largeur du champ à partir de sa gauche et sortait de l'écran à droite) */
+	body.rm-shared ul.ui-autocomplete {
+		left: 8px !important;
+		right: 8px !important;
+		width: auto !important;
+		max-width: none !important;
+		box-sizing: border-box;
+	}
+	body.rm-shared ul.ui-autocomplete > li,
+	body.rm-shared ul.ui-autocomplete > li > * {
+		white-space: normal !important;
+	}
+	body.rm-shared ul.ui-autocomplete > li > .ui-menu-item-wrapper,
+	body.rm-shared ul.ui-autocomplete > li > a {
+		padding-top: 8px;
+		padding-bottom: 8px;
+	}
+
+	/* ----- Bloc « Fichiers joints » de la fiche (table.rm-formdoc) : une petite fiche par fichier, nom en entier,
+	   puis taille, date et boutons ; modèle, langue et « Générer » sur une ligne qui passe à la ligne ----- */
+	body.rm-shared .rm-cardswrap {
+		overflow-x: visible !important;
+	}
+	body.rm-shared table.rm-formdoc,
+	body.rm-shared table.rm-formdoc > tbody {
+		display: block;
+		width: 100% !important;
+		table-layout: auto;
+	}
+	body.rm-shared table.rm-formdoc {
+		border-bottom: 1px solid #d0d0d0;	/* les cellules n'ont plus de bordure : le cadre du bloc restait ouvert en bas */
+	}
+	/* Hauteurs fixes du thème (rangée de titre 26 px, cellules 32 px) : le bouton Générer et le nom débordaient */
+	body.rm-shared table.rm-formdoc tr,
+	body.rm-shared table.rm-formdoc tr > th,
+	body.rm-shared table.rm-formdoc tr > td {
+		height: auto !important;
+	}
+	body.rm-shared table.rm-formdoc tr {
+		display: block;
+	}
+	body.rm-shared table.rm-formdoc tr > th,
+	body.rm-shared table.rm-formdoc tr > td {
+		display: block;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		padding: 2px 0 !important;
+		border: 0 !important;
+		text-align: left !important;
+		word-break: normal;
+	}
+	body.rm-shared table.rm-formdoc tr.liste_titre > th,
+	body.rm-shared table.rm-formdoc tr.liste_titre > td {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		justify-content: center;
+		gap: 8px;
+		padding: 8px !important;
+	}
+	body.rm-shared table.rm-formdoc tr.liste_titre .select2-container {
+		min-width: 140px;
+	}
+	body.rm-shared table.rm-formdoc tr.liste_titre input[type="submit"],
+	body.rm-shared table.rm-formdoc tr.liste_titre button {
+		min-height: 40px;
+		margin: 0 !important;
+	}
+	body.rm-shared table.rm-formdoc tr.rm-docrow {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 2px 14px;
+		padding: 8px;
+		border-top: 1px solid #e0e0e0;
+	}
+	body.rm-shared table.rm-formdoc tr.rm-docrow > td {
+		white-space: nowrap;
+		overflow: visible !important;
+	}
+	body.rm-shared table.rm-formdoc tr.rm-docrow > td.rm-main {
+		flex: 1 1 100%;
+		font-weight: 600;
+		white-space: normal !important;
+		overflow-wrap: anywhere;
+	}
+	body.rm-shared table.rm-formdoc tr.rm-docrow > td.rm-main .spanoverflow,
+	body.rm-shared table.rm-formdoc tr.rm-docrow > td.rm-main a {
+		display: inline;
+		max-width: none !important;
+		white-space: normal !important;
+		overflow: visible !important;
+		word-break: break-all;
+	}
+	body.rm-shared table.rm-formdoc tr.rm-docrow > td.rm-wide {
+		flex: 1 1 100%;
+	}
+	body.rm-shared table.rm-formdoc tr.rm-docrow > td.rm-wide input {
+		width: calc(100% - 40px) !important;
+		max-width: none !important;
+		box-sizing: border-box;
+	}
+	body.rm-shared table.rm-formdoc tr.rm-docrow > td.rm-actions {
+		margin-left: auto;
+	}
+	body.rm-shared table.rm-formdoc tr.rm-docrow > td.rm-actions a {
+		display: inline-block;
+		padding: 6px 10px;
+		font-size: 1.2em;
+	}
+	body.rm-shared table.rm-formdoc tr.rm-docrow > td.rm-empty {
+		display: none !important;
+	}
+	/* « Aucun » : avec la marge des autres lignes */
+	body.rm-shared table.rm-formdoc tr:not(.liste_titre):not(.rm-docrow) > td {
+		padding: 8px !important;
+	}
+
+	/* ----- Objets liés : une fiche par objet — réf. | état | délier ; type | montant ; réf. client et tiers | date ----- */
+	body.rm-shared table[data-block="showLinkedObject"],
+	body.rm-shared table[data-block="showLinkedObject"] > tbody {
+		display: block;
+		width: 100% !important;
+	}
+	body.rm-shared .div-table-responsive-no-min:has(> table[data-block="showLinkedObject"]),
+	body.rm-shared .div-table-responsive-no-min:has(> form > table[data-block="showLinkedObject"]) {
+		overflow-x: visible;
+	}
+	body.rm-shared table[data-block="showLinkedObject"] tr.liste_titre {
+		display: none;
+	}
+	body.rm-shared table[data-block="showLinkedObject"] tr:not(.liste_titre) {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto auto;
+		column-gap: 12px;
+		row-gap: 2px;
+		align-items: center;
+		padding: 8px;
+		border-bottom: 1px solid #d0d0d0;
+	}
+	body.rm-shared table[data-block="showLinkedObject"] tr > td {
+		display: block;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		height: auto !important;
+		padding: 2px 0 !important;
+		border: 0 !important;
+		text-align: left !important;
+		white-space: normal !important;
+		overflow: visible !important;
+	}
+	body.rm-shared table[data-block="showLinkedObject"] tr > td:only-child {
+		grid-column: 1 / -1;
+	}
+	body.rm-shared table[data-block="showLinkedObject"] td.linkedcol-name { grid-column: 1; grid-row: 1; font-weight: 600; }
+	body.rm-shared table[data-block="showLinkedObject"] td.linkedcol-statut { grid-column: 2; grid-row: 1; text-align: right !important; }
+	body.rm-shared table[data-block="showLinkedObject"] td.linkedcol-action { grid-column: 3; grid-row: 1 / span 2; }
+	body.rm-shared table[data-block="showLinkedObject"] td.linkedcol-element { grid-column: 1; grid-row: 2; opacity: 0.8; }
+	body.rm-shared table[data-block="showLinkedObject"] td.linkedcol-amount { grid-column: 2; grid-row: 2; text-align: right !important; }
+	body.rm-shared table[data-block="showLinkedObject"] td.linkedcol-ref { grid-column: 1; grid-row: 3; }
+	body.rm-shared table[data-block="showLinkedObject"] td.linkedcol-date { grid-column: 2; grid-row: 3; text-align: right !important; }
+	body.rm-shared table[data-block="showLinkedObject"] td.linkedcol-action a {
+		display: inline-block;
+		padding: 8px 10px;
+		font-size: 1.2em;
+	}
+
+	/* ----- Derniers événements de la fiche (table.rm-events) : réf., date, auteur et état sur une ligne, type et
+	   titre dessous (colonnes de FormActions::showactions : réf., date, par, type, titre, état) ----- */
+	body.rm-shared table.rm-events,
+	body.rm-shared table.rm-events > tbody {
+		display: block;
+		width: 100% !important;
+	}
+	body.rm-shared table.rm-events tr.liste_titre {
+		display: none;
+	}
+	body.rm-shared table.rm-events tr:not(.liste_titre) {
+		display: grid;
+		grid-template-columns: auto auto minmax(0, 1fr) auto;
+		column-gap: 10px;
+		row-gap: 2px;
+		align-items: center;
+		height: auto !important;
+		padding: 8px;
+		border-bottom: 1px solid #d0d0d0;
+	}
+	body.rm-shared table.rm-events tr > td {
+		display: block;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		height: auto !important;
+		padding: 2px 0 !important;
+		border: 0 !important;
+		text-align: left !important;
+	}
+	body.rm-shared table.rm-events tr > td:only-child { grid-column: 1 / -1; }
+	body.rm-shared table.rm-events tr > td:nth-child(1):not(:only-child) { grid-column: 1; grid-row: 1; }
+	body.rm-shared table.rm-events tr > td:nth-child(2) { grid-column: 2; grid-row: 1; }
+	body.rm-shared table.rm-events tr > td:nth-child(3) { grid-column: 3; grid-row: 1; }
+	body.rm-shared table.rm-events tr > td:nth-child(6) { grid-column: 4; grid-row: 1; }
+	body.rm-shared table.rm-events tr > td:nth-child(4) { grid-column: 1; grid-row: 2; text-align: center !important; }
+	body.rm-shared table.rm-events tr > td:nth-child(5) {
+		grid-column: 2 / -1;
+		grid-row: 2;
+		white-space: normal !important;
+	}
+
+	/* ----- Tableaux en fiches (table.rm-cards) : contacts, fichiers, événements, tableaux des onglets ----- */
+	body.rm-shared table.rm-cards,
+	body.rm-shared table.rm-cards > tbody,
+	body.rm-shared table.rm-cards > thead {
+		display: block;
+		width: 100% !important;
+		min-width: 0 !important;
+	}
+	body.rm-shared table.rm-cards tr.liste_titre:not(.liste_titre_filter):not(.rm-filterrow) {
+		display: none;
+	}
+	body.rm-shared table.rm-cards tr {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: 12px;
+		row-gap: 2px;
+		padding: 10px 8px;
+		border-bottom: 1px solid #d0d0d0;
+		height: auto !important;	/* hauteur de ligne du thème : les cellules se chevauchaient */
+	}
+	body.rm-shared table.rm-cards tr > td,
+	body.rm-shared table.rm-cards tr > th {
+		display: block;
+		justify-self: stretch;
+		margin: 0 !important;	/* .center du thème = margin auto : la cellule se centrait dans la grille */
+		height: auto !important;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		padding: 2px 0 !important;
+		border: 0 !important;
+		text-align: left !important;
+		white-space: normal !important;
+		overflow: visible !important;
+		text-overflow: clip !important;
+		overflow-wrap: anywhere;
+	}
+	body.rm-shared table.rm-cards tr > [data-rm-label]::before {
+		content: attr(data-rm-label);
+		display: block;
+		font-size: 0.78em;
+		font-weight: normal;
+		opacity: 0.65;
+	}
+	body.rm-shared table.rm-cards tr > .rm-main {
+		grid-column: 1 / -1;
+		order: -1;
+		font-weight: 600;
+		font-size: 1.05em;
+	}
+	body.rm-shared table.rm-cards tr > .rm-main .spanoverflow,
+	body.rm-shared table.rm-cards tr > .rm-main a {
+		white-space: normal !important;
+		overflow: visible !important;
+		max-width: none !important;
+	}
+	body.rm-shared table.rm-cards tr > .rm-wide {
+		grid-column: 1 / -1;
+	}
+	body.rm-shared table.rm-cards tr > .rm-empty {
+		display: none !important;
+	}
+	/* Modifier / supprimer / délier : en bas de la fiche, gros boutons */
+	body.rm-shared table.rm-cards tr > .rm-actions {
+		grid-column: 1 / -1;
+		order: 90;
+		display: flex;
+		justify-content: flex-end;
+		gap: 4px;
+	}
+	body.rm-shared table.rm-cards tr > .rm-actions a {
+		display: inline-block;
+		padding: 8px 14px;
+		font-size: 1.25em;
+	}
+	/* Ligne de total : en gras */
+	body.rm-shared table.rm-cards tr.liste_total {
+		font-weight: 600;
+		background: #f4f6f8;
+	}
+	/* Ligne de filtres : derrière le bouton « Filtres », champs pleine largeur, loupe / effacer en bas */
+	body.rm-shared table.rm-cards tr.rm-filterrow {
+		display: none;
+		background: #f4f6f8;
+		gap: 6px 12px;
+	}
+	body.rm-shared table.rm-cards.rm-cards-showfilters tr.rm-filterrow {
+		display: grid;
+	}
+	body.rm-shared a.rm-cardsfilter {
+		display: inline-block;
+		margin: 6px 0 8px 0;
+	}
+	body.rm-shared table.rm-cards tr.rm-filterrow > .rm-searchcell {
+		grid-column: 1 / -1;
+		order: 90;
+		display: flex;
+		justify-content: center;
+		gap: 12px;
+	}
+	body.rm-shared table.rm-cards tr.rm-filterrow > .rm-searchcell button {
+		padding: 10px 18px !important;
+		font-size: 1.2em;
+	}
+	body.rm-shared table.rm-cards tr.rm-filterrow input[type=text],
+	body.rm-shared table.rm-cards tr.rm-filterrow select,
+	body.rm-shared table.rm-cards tr.rm-filterrow .select2-container {
+		width: 100% !important;
+		max-width: none !important;
+		box-sizing: border-box;
+		font-size: 16px;
+	}
+	body.rm-shared table.rm-cards tr.rm-filterrow > .rm-wide input[type=text] {
+		width: auto !important;	/* date du / au : plusieurs champs côte à côte */
+	}
+	body.rm-shared table.rm-cards tr.rm-filterrow .select2-container .select2-selection {
+		width: 100% !important;
+	}
+
+	/* ----- Onglet Contacts : formulaires d'ajout sur une colonne (tableau en div, un formulaire par ligne) ----- */
+	body.rm-shared .tableforcontact {
+		display: block;
+		width: 100% !important;
+	}
+	body.rm-shared .tableforcontact > .tagtr.rm-contacthead {
+		display: none;
+	}
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd {
+		display: flex;
+		flex-direction: column;
+		align-items: stretch;
+		gap: 8px;
+		padding: 10px 8px;
+		border-bottom: 1px solid #d0d0d0;
+	}
+	/* Chaque champ : libellé au-dessus, icône, liste déroulante sur le reste de la largeur, bouton « + » */
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd > .tagtd {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 2px 6px;
+		width: auto !important;
+		height: auto !important;	/* le thème fixe 32 px : les champs se chevauchaient */
+		min-width: 0 !important;
+		max-width: none !important;
+		margin: 0 !important;	/* .center centre la cellule du bouton (margin: auto) */
+		padding: 0 !important;
+		border: 0 !important;
+		text-align: left !important;
+		white-space: normal !important;
+	}
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd > .tagtd.rm-empty {
+		display: none;
+	}
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd > .tagtd[data-rm-label]::before {
+		content: attr(data-rm-label);
+		flex-basis: 100%;
+		font-size: 0.78em;
+		opacity: 0.65;
+	}
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd > .tagtd > .select2-container,
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd > .tagtd > select:not(.select2-hidden-accessible) {
+		flex: 1 1 auto;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		font-size: 16px;
+	}
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd .select2-container .select2-selection {
+		width: 100% !important;
+		min-width: 0 !important;
+		max-width: none !important;	/* liste des rôles : maxwidth200 recopiée du select, plus étroite que sa flèche */
+		box-sizing: border-box;
+		min-height: 38px;
+		font-size: 16px;
+	}
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd > .tagtd > a {
+		display: inline-block;
+		padding: 8px;
+		font-size: 1.2em;
+	}
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd > .tagtd.rm-submit input[type="submit"],
+	body.rm-shared .tableforcontact > .tagtr.rm-contactadd > .tagtd.rm-submit button {
+		flex: 1 1 100%;
+		width: 100% !important;
+		min-height: 42px;
+		padding: 10px !important;
+		margin: 2px 0 0 0 !important;
+	}
+
+	/* ----- Onglet Fichiers joints : formulaire d'envoi, bouton au doigt ----- */
+	body.rm-shared.rm-page-tab #formuserfile input[type="submit"],
+	body.rm-shared.rm-page-tab #formuserfile button[type="submit"] {
+		min-height: 40px;
+		padding: 8px 16px;
+		margin-top: 6px;
+	}
+
+	/* ----- Onglet Notes (.rm-notes) : libellé au-dessus, note et zone de saisie sur toute la largeur ----- */
+	body.rm-shared .tagtable.tableforfield.rm-notes,
+	body.rm-shared .tagtable.tableforfield.rm-notes > .tagtr {
+		display: block;
+		height: auto !important;
+	}
+	body.rm-shared .tagtable.tableforfield.rm-notes > .tagtr {
+		padding: 6px 0;
+	}
+	body.rm-shared .tagtable.tableforfield.rm-notes > .tagtr > .tagtd {
+		display: block;
+		height: auto !important;	/* hauteur fixe du thème : la zone de saisie recouvrait la note suivante */
+		width: auto !important;
+		max-width: none !important;
+		border: 0 !important;
+		padding: 2px 8px !important;
+		box-sizing: border-box;
+	}
+	body.rm-shared .tagtable.tableforfield.rm-notes textarea {
+		width: 100% !important;
+		max-width: none !important;
+		box-sizing: border-box;
+		font-size: 16px;
+	}
+	body.rm-shared .tagtable.tableforfield.rm-notes input.button,
+	body.rm-shared .tagtable.tableforfield.rm-notes button.button,
+	body.rm-shared .tagtable.tableforfield.rm-notes input[type=submit] {
+		min-height: 40px;
+		padding: 8px 16px !important;
+		margin: 6px 6px 0 0 !important;
+	}
+	body.rm-shared .tagtable.tableforfield.rm-notes a.editfielda {
+		display: inline-block;
+		padding: 6px 10px;
+	}
+
+	/* ----- Onglet Échanges (chronologie) : barre de filtres qui passe à la ligne ----- */
+	body.rm-shared table.rm-filterbar,
+	body.rm-shared table.rm-filterbar > tbody {
+		display: block;
+		width: 100% !important;
+	}
+	body.rm-shared table.rm-filterbar tr {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+		padding: 4px;
+	}
+	body.rm-shared table.rm-filterbar tr > td,
+	body.rm-shared table.rm-filterbar tr > th {
+		display: block;
+		flex: 1 1 auto;
+		width: auto !important;
+		min-width: 0 !important;
+		border: 0 !important;
+	}
+
+	/* ----- Listes : ligne de total en fiche (Total, puis chaque montant sous le titre de sa colonne) ----- */
+	body.rm-shared.rm-page-list table.liste tr.liste_total {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		column-gap: 12px;
+		row-gap: 2px;
+		padding: 10px 8px;
+	}
+	body.rm-shared.rm-page-list table.liste tr.liste_total > td {
+		display: block;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		padding: 2px 0 !important;
+		border: 0 !important;
+		text-align: left !important;
+		white-space: normal !important;
+	}
+	body.rm-shared.rm-page-list table.liste tr.liste_total > td.rm-main {
+		grid-column: 1 / -1;
+		font-weight: 600;
+	}
+	body.rm-shared.rm-page-list table.liste tr.liste_total > td.rm-empty {
+		display: none !important;
+	}
+	/* Filtres complémentaires au-dessus de la liste (catégories, commercial, contact, produit...) : derrière le même
+	   bouton « Filtres » que la ligne de filtres (rm-bydiv : le bouton les commande), une ligne par filtre */
+	body.rm-shared.rm-page-list.rm-bydiv:not(.rm-morefilters) div.liste_titre_bydiv {
+		display: none;
+	}
+	body.rm-shared.rm-page-list div.liste_titre_bydiv .divsearchfield {
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		float: none;
+		width: 100%;
+		max-width: 100%;
+		margin: 4px 0;
+		box-sizing: border-box;
+	}
+	body.rm-shared.rm-page-list div.liste_titre_bydiv .divsearchfield input[type=text],
+	body.rm-shared.rm-page-list div.liste_titre_bydiv .divsearchfield select:not(.select2-hidden-accessible),
+	body.rm-shared.rm-page-list div.liste_titre_bydiv .divsearchfield > .select2-container,
+	body.rm-shared.rm-page-list div.liste_titre_bydiv .divsearchfield > span[class^="multiselectarray"] {
+		flex: 1 1 auto;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		font-size: 16px;
+	}
+	body.rm-shared.rm-page-list div.liste_titre_bydiv .divsearchfield > span[class^="multiselectarray"] .select2-container {
+		width: 100% !important;
+	}
+	/* Choix multiple (tags / catégories) : la zone de saisie prend toute la largeur */
+	body.rm-shared.rm-page-list div.liste_titre_bydiv .select2-selection--multiple .select2-search--inline,
+	body.rm-shared.rm-page-list div.liste_titre_bydiv .select2-selection--multiple .select2-search__field {
+		width: 100% !important;
+	}
+}

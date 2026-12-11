@@ -1,0 +1,174 @@
+/* Copyright (C) 2026	Jose Martinez			<jose.martinez@pichinov.com>
+ *
+ * Pichinov — Mobile : règles propres à l'objet « commande fournisseur » (classe body.rm-obj-supplierorder), sous 600 px de large.
+ * Chargé après css/receptionmobile.css (règles communes). Un seul auteur par fichier : la session de cet objet.
+ * Pages : body.rm-obj-supplierorder.rm-page-card | .rm-page-list | .rm-page-tab
+ * Classes rm-so-* posées par js/rm-supplierorder.js.
+ * 1.3.0 : modifier / supprimer des lignes, formulaires d'ajout et de modification, suggestions, dates de service, fichiers
+ * joints, derniers événements, tableaux en fiches des onglets, liste (filtres complémentaires, total), onglet Contacts :
+ * couche commune (body.rm-shared de css/receptionmobile.css).
+ */
+
+@media (max-width: 600px) {
+
+	/* ===== Fiche : ordre des valeurs d'une ligne =====
+	   Qté et Qté reçue côte à côte (statuts Commandée / Reçue partiellement), puis prix, total, réf. fournisseur, TVA, TTC */
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecolqty { order: 1; }
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecolreceived { order: 2; }
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecoluht { order: 3; }
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecoluht_currency { order: 3; }
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecoldiscount { order: 4; }
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecolht { order: 5; }
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecolrefsupplier { order: 6; }
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecolvat { order: 7; }
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecoluttc { order: 8; }
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecoluttc_currency { order: 8; }
+	/* Quantité reçue : « Qté à recevoir » sous la valeur, sans retour forcé */
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecolreceived .opacitymedium,
+	body.rm-obj-supplierorder.rm-page-card #tablelines tr > td.linecolreceived small {
+		display: block;
+	}
+
+	/* ===== Réception des produits (dispatch.php) : une fiche par ligne de commande ===== */
+	body.rm-obj-supplierorder table.rm-so-dispatch,
+	body.rm-obj-supplierorder table.rm-so-dispatch > tbody {
+		display: block;
+		width: 100% !important;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr {
+		height: auto !important;	/* le thème fixe la hauteur des titres (26 px) */
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr > td {
+		display: block;
+		box-sizing: border-box;
+		width: auto !important;
+		min-width: 0 !important;
+		max-width: none !important;
+		height: auto !important;
+		padding: 2px 0 !important;
+		border: 0 !important;
+		text-align: left !important;
+		white-space: normal !important;
+		overflow: visible !important;
+	}
+	/* Titres : seulement « Vider » et l'entrepôt forcé pour toutes les lignes */
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-disphead {
+		display: flex;
+		flex-wrap: wrap;
+		align-items: flex-end;
+		justify-content: space-between;
+		gap: 6px 12px;
+		padding: 8px;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-disphead > td.rm-so-dispwarehouse {
+		flex: 1 1 60%;
+		order: 1;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-disphead > td.rm-so-dispreset {
+		flex: 0 0 auto;
+		order: 2;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-disphead #autoreset {
+		display: inline-block;
+		padding: 8px 4px;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-disphead select,
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-disphead .select2-container {
+		width: 100% !important;
+		max-width: none !important;
+		font-size: 16px;
+	}
+	/* Ligne d'information : produit, puis réf. fournisseur, quantité commandée, déjà reçue */
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispinfo {
+		display: grid;
+		grid-template-columns: repeat(3, minmax(0, 1fr));
+		column-gap: 10px;
+		row-gap: 2px;
+		padding: 10px 8px 4px 8px;
+		border-top: 1px solid #c8c8c8;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispinfo > td.rm-so-dispdesc {
+		grid-column: 1 / -1;
+		font-weight: 600;
+	}
+	/* Ligne de saisie : quantité à recevoir (remplir / vider), découpe, entrepôt */
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform {
+		display: grid;
+		grid-template-columns: minmax(0, 1fr) auto;
+		column-gap: 10px;
+		row-gap: 6px;
+		align-items: end;
+		padding: 4px 8px 10px 8px;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform:not(.rm-so-dispfollow) {
+		border-top: 1px solid #c8c8c8;
+		padding-top: 10px;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform > td.rm-so-dispqty {
+		grid-column: 1;
+		display: flex;
+		flex-wrap: wrap;
+		align-items: center;
+		gap: 6px;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform > td.rm-so-dispqty::before {
+		flex-basis: 100%;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform input.qtydispatchinput {
+		width: 6em !important;
+		max-width: none !important;
+		font-size: 16px;
+		min-height: 40px;
+		box-sizing: border-box;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform button.auto-fill-qty,
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform button.resetline {
+		min-width: 40px;
+		min-height: 40px;
+		font-size: 1.1em;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform > td.rm-so-dispsplit {
+		grid-column: 2;
+		align-self: end;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform .splitbutton {
+		display: inline-block;
+		padding: 10px;
+		font-size: 1.3em;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform > td.rm-so-dispwh,
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform > td.rm-so-dispfield {
+		grid-column: 1 / -1;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform select,
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform .select2-container,
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform input.inputlotnumber {
+		width: 100% !important;
+		max-width: none !important;
+		font-size: 16px;
+		box-sizing: border-box;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform input.inputlotnumber,
+	body.rm-obj-supplierorder table.rm-so-dispatch tr.rm-so-dispform input.maxwidthdate {
+		min-height: 38px;
+		font-size: 16px;
+	}
+	/* Bouton « Créer une réception » */
+	body.rm-obj-supplierorder.rm-page-tab form input[type=submit][name=dispatch] {
+		width: 100%;
+		max-width: 360px;
+		padding: 12px !important;
+		font-size: 1.1em;
+	}
+	body.rm-obj-supplierorder table.rm-so-dispatch tr > td[data-rm-label]::before {
+		content: attr(data-rm-label);
+		display: block;
+		font-size: 0.78em;
+		font-weight: normal;
+		opacity: 0.65;
+		margin-bottom: 1px;
+	}
+	body.rm-obj-supplierorder .rm-so-empty {
+		display: none !important;
+	}
+}

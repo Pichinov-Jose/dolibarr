@@ -6,6 +6,7 @@
  * Copyright (C) 2005-2012	Regis Houssin			<regis.houssin@inodbox.com>
  * Copyright (C) 2015       Raphaël Doursenaud      <rdoursenaud@gpcsolutions.fr>
  * Copyright (C) 2024-2026	MDW						<mdeweerd@users.noreply.github.com>
+ * Copyright (C) 2026		Jose Martinez			<jose.martinez@pichinov.com>
  * Copyright (C) 2024       Charlene Benke	        <charlene@patas-monkey.com>
  * Copyright (C) 2024       Frédéric France         <frederic.france@free.fr>
  *
@@ -122,6 +123,7 @@ class DoliDBMysqli extends DoliDB
 					$clientmustbe = 'utf8';
 				}
 
+				$charsetforced = false;
 				if (empty($disableforcecharset) && $this->db->character_set_name() != $clientmustbe) {
 					try {
 						dol_syslog(get_class($this)."::DoliDBMysqli You should set the \$dolibarr_main_db_character_set and \$dolibarr_main_db_collation for the PHP to the same as the database default, so to ".$this->db->character_set_name(). " or upgrade database default to ".$clientmustbe.".", LOG_WARNING);
@@ -145,13 +147,18 @@ class DoliDBMysqli extends DoliDB
 						}
 						exit;
 					}
+					$charsetforced = true;
+				}
 
+				// Force the collation also when the charset was already the expected one, otherwise the connection keeps the default collation of the server.
+				// In that case, a collation of another charset is not forced, so the charset of the connection is not changed.
+				if (empty($disableforcecharset)) {
 					$collation = (empty($conf) ? 'utf8_unicode_ci' : (string) $conf->db->dolibarr_main_db_collation);
 					if (preg_match('/latin1/', $collation)) {
 						$collation = 'utf8_unicode_ci';
 					}
 
-					if (!preg_match('/general/', $collation)) {
+					if (!preg_match('/general/', $collation) && ($charsetforced || strpos($collation, $clientmustbe.'_') === 0)) {
 						$this->db->query("SET collation_connection = ".$collation);
 					}
 				}
@@ -1138,6 +1145,13 @@ class DoliDBMysqli extends DoliDB
 		// Redo with localhost forced (sometimes user is created on %)
 		$sql = "CREATE USER '".$this->escape($dolibarr_main_db_user)."'@'localhost' IDENTIFIED BY '".$this->escape($dolibarr_main_db_pass)."'";
 		$resql = $this->query($sql);
+
+		// Redo with the host of the GRANT below when it is another one (an IP like 127.0.0.1, or the name of the database server).
+		// MySQL 8 and MariaDB do not create a missing account on GRANT, so the GRANT failed with error 1410 or 1133.
+		if ($dolibarr_main_db_host != '%' && $dolibarr_main_db_host != 'localhost') {
+			$sql = "CREATE USER '".$this->escape($dolibarr_main_db_user)."'@'".$this->escape($dolibarr_main_db_host)."' IDENTIFIED BY '".$this->escape($dolibarr_main_db_pass)."'";
+			$resql = $this->query($sql);
+		}
 
 		$sql = "GRANT ALL PRIVILEGES ON `".$this->sanitize($dolibarr_main_db_name)."`.* TO '".$this->escape($dolibarr_main_db_user)."'@'".$this->escape($dolibarr_main_db_host)."'";
 		dol_syslog(get_class($this)."::DDLCreateUser", LOG_DEBUG); // No sql to avoid password in log

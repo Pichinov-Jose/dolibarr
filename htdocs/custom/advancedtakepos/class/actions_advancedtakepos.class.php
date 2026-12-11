@@ -272,12 +272,27 @@ class ActionsAdvancedTakepos
 	 */
 	public function completeTakePosAddLine($parameters, &$object, &$action, $hookmanager)
 	{
-		if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_AT_PUBLIC_PRICE') != 1 && getDolGlobalInt('ADVANCEDTAKEPOS_PROMO_LEVEL') <= 0) {
+		$this->results = array();
+		$descshort = (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_DESC_SHORT') == 1);
+		if (!$descshort && getDolGlobalInt('ADVANCEDTAKEPOS_LINE_AT_PUBLIC_PRICE') != 1 && getDolGlobalInt('ADVANCEDTAKEPOS_PROMO_LEVEL') <= 0) {
 			return 0;
 		}
 		$prod = isset($parameters['prod']) ? $parameters['prod'] : null;
 		$line = isset($parameters['line']) ? $parameters['line'] : null;
 		if (!is_object($prod) || !is_array($line)) {
+			return 0;
+		}
+		// Description de la ligne (ADVANCEDTAKEPOS_LINE_DESC_SHORT) : le coeur y recopie toute la description de la fiche,
+		// souvent plusieurs paragraphes HTML repris du site, imprimes en entier sur la facture PDF. On ne garde qu'une
+		// seule ligne courte (texte simple), sinon rien. Les reglages de prix ci-dessous partent de cette ligne.
+		if ($descshort && isset($line['description'])) {
+			$nd = self::shortLineDesc($line['description']);
+			if ($nd !== (string) $line['description']) {
+				$line['description'] = $nd;
+				$this->results = $line;
+			}
+		}
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_LINE_AT_PUBLIC_PRICE') != 1 && getDolGlobalInt('ADVANCEDTAKEPOS_PROMO_LEVEL') <= 0) {
 			return 0;
 		}
 		// Prix promo (ADVANCEDTAKEPOS_PROMO_LEVEL = niveau promo, 0 = inactif) : la ligne reste
@@ -348,6 +363,26 @@ class ActionsAdvancedTakepos
 
 		$this->results = $line;
 		return 0;
+	}
+
+	/**
+	 * Description de ligne courte : HTML retire, une seule ligne de 80 caracteres au plus, sinon chaine vide.
+	 * (Releve du 04/12 a PecheCenter : les descriptions gardees font au plus 63 caracteres, les autres au moins 119.)
+	 *
+	 * @param  string $desc Description
+	 * @return string       Une ligne de texte simple, ou ''
+	 */
+	public static function shortLineDesc($desc)
+	{
+		$t = preg_replace('/<br\s*\/?>|<\/p>|<\/div>|<\/li>/i', "\n", (string) $desc);
+		$t = dol_string_nohtmltag($t, 0);
+		$t = html_entity_decode($t, ENT_QUOTES, 'UTF-8');
+		$t = preg_replace('/[ \t\x{00A0}]+/u', ' ', $t);
+		$t = trim(preg_replace('/\n\s*\n+/', "\n", $t));
+		if ($t === '' || strpos($t, "\n") !== false || dol_strlen($t) > 80) {
+			return '';
+		}
+		return $t;
 	}
 
 	/**
@@ -1921,12 +1956,69 @@ class ActionsAdvancedTakepos
 		if ($this->posUiLoaded()) {
 			$once .= "jQuery.getScript('".dol_buildpath('/advancedtakepos/js/posui.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/posui.js.php'))."');\n";
 		}
+		// Historique : le coeur ne liste que module_source=takepos ; les tickets repris de Kezia (PecheCenter : module_source
+		// « kezia ») n'y figuraient pas, donc ni reimpression ni retour possible en caisse. Meme fenetre, filtre « takepos|kezia »
+		// (natural_search : OU). Sans ticket Kezia dans la base, le resultat est inchange.
+		$once .= "if(typeof window.History==='function'&&!window.advtpHistKz){window.advtpHistKz=1;window.History=function(){";
+		$once .= "jQuery.colorbox({href:'../compta/facture/list.php?contextpage=poslist&search_module_source='+encodeURIComponent('takepos|kezia'),width:'90%',height:'80%',transition:'none',iframe:'true',title:".json_encode($langs->transnoentitiesnoconv('History'), JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP)."});};}\n";
 		// Ecran tactile vu comme un ordinateur (Chrome de l'ELO : UA X11, layout classic) : le coeur remet le focus sur
 		// #search apres chaque clic (ClearSearch -> setFocusOnSearchField), Android ouvre alors son clavier et sa barre de
 		// navigation (ADVANCEDTAKEPOS_SEARCH_NO_SOFT_KEYBOARD). inputmode="none" garde le focus, donc la douchette, sans
 		// clavier ; un tap volontaire dans le champ rend le clavier, un tap ailleurs le range (le blur est voulu : le coeur
 		// remet ensuite le focus, sans clavier). Postes sans ecran tactile : rien ne change.
-		if (getDolGlobalInt('ADVANCEDTAKEPOS_SEARCH_NO_SOFT_KEYBOARD') == 1) {
+		// Caisse tactile sans clavier a l'ecran (ADVANCEDTAKEPOS_NO_SOFT_KEYBOARD, ELO a clavier USB et douchette) : a chaque
+		// touche, Chrome demande le clavier d'Android (SHOW_SOFT_INPUT) des que le champ n'a pas inputmode="none". Android
+		// ouvre alors une fenetre de clavier vide (clavier coupe dans Gboard), remontre sa barre de navigation, et Chrome
+		// y ajoute sa barre de remplissage (mots de passe, cartes, adresses). Ici inputmode="none" et autocomplete="off"
+		// sont poses sur TOUS les champs de saisie, ceux de la page comme ceux ajoutes plus tard et ceux des fenetres
+		// (iframes de la colorbox, meme origine), sans exception au toucher. Prend le pas sur l'option ci-dessous.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_NO_SOFT_KEYBOARD') == 1) {
+			$once .= <<<'JS'
+(function(){
+if(window.advtpNoImeAll){return;}
+if(!((window.matchMedia&&window.matchMedia('(pointer: coarse)').matches)||navigator.maxTouchPoints>0)){return;}
+window.advtpNoImeAll=1;
+var SEL='input:not([type]),input[type="text"],input[type="search"],input[type="number"],input[type="tel"],input[type="email"],input[type="url"],textarea';
+function fix(el){
+	if(!el||el.nodeType!==1||!el.matches||!el.matches(SEL)){return;}
+	if(el.getAttribute('inputmode')!=='none'){el.setAttribute('inputmode','none');}
+	if(el.getAttribute('autocomplete')!=='off'){el.setAttribute('autocomplete','off');}
+	if(el.getAttribute('spellcheck')!=='false'){el.setAttribute('autocorrect','off');el.setAttribute('autocapitalize','off');el.setAttribute('spellcheck','false');}
+}
+function frame(f){
+	if(f.advtpNoIme){return;}
+	f.advtpNoIme=1;
+	var go=function(){try{arm(f.contentDocument);}catch(e){}};
+	f.addEventListener('load',go);
+	go();
+}
+function scan(root){
+	if(!root){return;}
+	if(root.nodeType===1){fix(root);if(root.tagName==='IFRAME'){frame(root);}}
+	if(!root.querySelectorAll){return;}
+	var l=root.querySelectorAll(SEL),i;
+	for(i=0;i<l.length;i++){fix(l[i]);}
+	l=root.querySelectorAll('iframe');
+	for(i=0;i<l.length;i++){frame(l[i]);}
+}
+function arm(doc){
+	if(!doc||!doc.documentElement||doc.advtpNoIme){return;}
+	doc.advtpNoIme=1;
+	scan(doc);
+	var h=function(e){fix(e.target);};
+	doc.addEventListener('pointerdown',h,true);
+	doc.addEventListener('focusin',h,true);
+	doc.addEventListener('keydown',function(){fix(doc.activeElement);},true);
+	var MO=(doc.defaultView&&doc.defaultView.MutationObserver)||window.MutationObserver;
+	if(MO){new MO(function(ms){for(var i=0;i<ms.length;i++){for(var k=0;k<ms[i].addedNodes.length;k++){if(ms[i].addedNodes[k].nodeType===1){scan(ms[i].addedNodes[k]);}}}}).observe(doc.documentElement,{childList:true,subtree:true});}
+}
+arm(document);
+var s=document.getElementById('search');
+if(s&&document.activeElement===s){s.blur();setTimeout(function(){s.focus();},0);}
+})();
+
+JS;
+		} elseif (getDolGlobalInt('ADVANCEDTAKEPOS_SEARCH_NO_SOFT_KEYBOARD') == 1) {
 			$once .= "(function(){var s=document.getElementById('search');if(!s||s.dataset.advtpNoIme){return;}";
 			$once .= "if(!((window.matchMedia&&window.matchMedia('(pointer: coarse)').matches)||navigator.maxTouchPoints>0)){return;}";
 			$once .= "s.dataset.advtpNoIme='1';s.setAttribute('inputmode','none');";
@@ -2247,6 +2339,11 @@ class ActionsAdvancedTakepos
 			if ($this->orderDepositEnabled()) {
 				$remainv = AdvtpOrderDeposit::combinedRemain($this->db, $object);
 			}
+			// Vente soldee rappelee (Historique, ticket encaisse) : le reste du vaut 0, le total de la vente est plus utile.
+			// On laisse alors l'en-tete natif « Total TTC » avec le montant du ticket.
+			$soldee = ((int) $object->status != Facture::STATUS_DRAFT && abs((float) price2num($remainv, 'MT')) < 0.005);
+		}
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_HEADER_REMAIN') == 1 && is_object($object) && !empty($object->id) && empty($soldee)) {
 			$remain = price(price2num($remainv, 'MT'), 1, '', 1, -1, -1, $conf->currency);
 			$js .= "setTimeout(function(){var lb=".json_encode($langs->transnoentitiesnoconv('TotalTTCShort'), $flags).";";
 			$js .= "jQuery('td.linecolht').each(function(){var l=jQuery(this).find('span.opacitymedium').first();if(!l.length||jQuery.trim(l.text())!==lb){return;}";
@@ -2418,6 +2515,13 @@ class ActionsAdvancedTakepos
 			unset($_SESSION['advtp_gv_left']);
 		}
 
+		// Retour sur un ticket repris de l'ancienne caisse (Kezia) : bouton « Creer facture avoir », voir importedCreditNoteJs().
+		$js .= $this->importedCreditNoteJs($action, $object);
+		// Retour / echange (ADVANCEDTAKEPOS_RETURNS) : bouton sur un ticket regle affiche, voir returnsButtonJs().
+		$js .= $this->returnsButtonJs($action, $object);
+		// Vente d'echange en attente (avoir a deduire) : bandeau et reglement de l'echange avant la fenetre Reglement.
+		$js .= $this->exchangePendingJs($object);
+
 		// Ticket vide apres l'encaissement (ADVANCEDTAKEPOS_AFTER_PAY_EMPTY), voir afterPayJs().
 		if (getDolGlobalInt('ADVANCEDTAKEPOS_AFTER_PAY_EMPTY') == 1) {
 			$js .= $this->afterPayJs($action, $object);
@@ -2526,8 +2630,18 @@ class ActionsAdvancedTakepos
 
 		if ($action == 'valid') {
 			if (!is_object($object) || empty($object->id) || (int) $object->type == Facture::TYPE_DEPOSIT
+				|| (int) $object->type == Facture::TYPE_CREDIT_NOTE
 				|| (int) $object->status != Facture::STATUS_CLOSED || empty($object->paye)) {
 				return '';
+			}
+			// Vente avec acompte ou commande liee (option Commande + acompte) : la vente reglee reste affichee, car ses
+			// documents (TC / AC / CO, recu d'acompte, commande, envoi, Tout imprimer) ne sont poses que sur elle.
+			if (getDolGlobalInt('ADVANCEDTAKEPOS_ORDER_DEPOSIT') == 1) {
+				dol_include_once('/advancedtakepos/lib/advancedtakepos_orderdeposit.lib.php');
+				if (class_exists('AdvtpOrderDeposit') && method_exists('AdvtpOrderDeposit', 'docsFor') && AdvtpOrderDeposit::enabled()
+					&& AdvtpOrderDeposit::docsFor($this->db, $object) !== null) {
+					return '';
+				}
 			}
 			$id = (int) $object->id;
 			// setTimeout : apres les scripts d'invoice.php et le rappel de pay.php (fermeture de la fenetre Reglement).
@@ -2552,7 +2666,10 @@ class ActionsAdvancedTakepos
 			|| (int) $inv->type == Facture::TYPE_DEPOSIT || (int) $inv->status != Facture::STATUS_CLOSED || empty($inv->paye)) {
 			return '';
 		}
-		$when = !empty($inv->date_validation) ? (int) $inv->date_validation : (int) $inv->date_creation;
+		// date_validation est une DATE (llx_facture.date_valid, minuit) : apres midi, toute vente du jour paraissait vieille de
+		// plus de 12 h et l'encadre n'etait jamais affiche. Heure reelle : derniere modification (tms, mise a jour par le
+		// reglement), sinon creation.
+		$when = max((int) $inv->date_creation, (int) $inv->date_modification);
 		if ($when > 0 && dol_now() - $when > 12 * 3600) {
 			return '';
 		}
@@ -2578,33 +2695,139 @@ class ActionsAdvancedTakepos
 
 		dol_include_once('/advancedtakepos/lib/advancedtakepos_brand.lib.php');
 		$b = advtpBrand();
-		$css = '#advtpLastSale{margin:14px 10px;padding:14px 16px;border:1px solid '.$b['border'].';border-left:5px solid '.$b['accent'].';'
-			.'border-radius:10px;background:#fff;color:#1d2433;font-size:15px;line-height:1.35}'
-			.'#advtpLastSale .h{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;color:'.$b['primary'].';font-size:17px;font-weight:600}'
+		// Compact : la zone ticket de l'ELO (1442x901) n'a que ~165 px sous la ligne « Empty » ; l'ancien encadre (~185 px,
+		// boutons sous le montant) passait sous la barre des categories. Montant et reglements sur une ligne, boutons a droite.
+		$css = '#advtpLastSale{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin:8px 10px;padding:8px 12px;'
+			.'border:1px solid '.$b['border'].';border-left:5px solid '.$b['accent'].';'
+			.'border-radius:10px;background:#fff;color:#1d2433;font-size:15px;line-height:1.3}'
+			.'#advtpLastSale .i{flex:1 1 220px;min-width:0}'
+			.'#advtpLastSale .h{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 10px;color:'.$b['primary'].';font-size:15px;font-weight:600}'
 			.'#advtpLastSale .h .fa{color:'.$b['accentdark'].'}'
-			.'#advtpLastSale .ref{color:#5a6478;font-size:13px;font-weight:400}'
-			.'#advtpLastSale .amt{margin:6px 0 2px;font-size:26px;font-weight:700}'
-			.'#advtpLastSale .pay{color:#3d4657;font-size:14px}'
-			.'#advtpLastSale .chg{display:inline-block;margin-top:10px;padding:6px 14px;border-radius:8px;background:'.$b['soft'].';color:'.$b['primary'].';font-size:21px;font-weight:700}'
-			.'#advtpLastSale .btns{display:flex;flex-wrap:wrap;gap:8px;margin-top:12px}'
+			.'#advtpLastSale .ref{color:#5a6478;font-size:12px;font-weight:400}'
+			.'#advtpLastSale .l2{display:flex;align-items:baseline;flex-wrap:wrap;gap:2px 12px;margin-top:2px}'
+			.'#advtpLastSale .amt{font-size:22px;font-weight:700}'
+			.'#advtpLastSale .pay{color:#3d4657;font-size:13px}'
+			.'#advtpLastSale .chg{display:inline-block;margin-top:4px;padding:2px 10px;border-radius:8px;background:'.$b['soft'].';color:'.$b['primary'].';font-size:18px;font-weight:700}'
+			.'#advtpLastSale .btns{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:6px}'
 			.'#advtpLastSale .btns:empty{display:none}'
-			.'#advtpLastSale .btns button,#advtpLastSale .btns a.button{min-height:44px;margin:0;padding:8px 16px;border:1px solid '.$b['primary'].';'
-			.'border-radius:8px;background:#fff;color:'.$b['primary'].';font-size:15px;font-weight:600;box-shadow:none;cursor:pointer}'
+			.'#advtpLastSale .btns button,#advtpLastSale .btns a.button{min-height:40px;margin:0;padding:6px 14px;border:1px solid '.$b['primary'].';'
+			.'border-radius:8px;background:#fff;color:'.$b['primary'].';font-size:14px;font-weight:600;box-shadow:none;cursor:pointer}'
 			.'#advtpLastSale .btns button:focus-visible,#advtpLastSale .btns a.button:focus-visible{outline:3px solid '.$b['ring'].';outline-offset:1px}';
-		$html = '<div id="advtpLastSale" role="status"><style>'.$css.'</style>'
+		$html = '<div id="advtpLastSale" role="status"><style>'.$css.'</style><div class="i">'
 			.'<div class="h"><span><span class="fa fa-check-circle"></span> '.dol_escape_htmltag($langs->transnoentitiesnoconv('AdvTakeposLastSalePaid')).'</span>'
 			.'<span class="ref">'.dol_escape_htmltag($inv->ref).'</span></div>'
-			.'<div class="amt">'.price((float) $inv->total_ttc, 0, $langs, 1, -1, 2, $conf->currency).'</div>'
-			.($pays ? '<div class="pay">'.implode(', ', $pays).'</div>' : '')
+			.'<div class="l2"><span class="amt">'.price((float) $inv->total_ttc, 0, $langs, 1, -1, 2, $conf->currency).'</span>'
+			.($pays ? '<span class="pay">'.implode(', ', $pays).'</span>' : '').'</div>'
 			.($change > 0.004 ? '<div class="chg">'.dol_escape_htmltag($langs->transnoentitiesnoconv('AdvTakeposLastSaleChange')).' '.price($change, 0, $langs, 1, -1, 2, $conf->currency).'</div>' : '')
-			.'<div class="btns"></div></div>';
+			.'</div><div class="btns"></div></div>';
 
 		$id = (int) $inv->id;
 		$js = "setTimeout(function(){placeid=".$id.";invoiceid=0;if(jQuery('#advtpLastSale').length){return;}";
 		$js .= "var w=jQuery(".json_encode($html).");var L=window.advtpLastSale;";
 		$js .= "if(L&&L.id===".$id."&&L.btns){w.find('.btns').html(L.btns.join(''));}";
 		$js .= "var t=jQuery('#poslines #tablelines');if(!t.length){t=jQuery('#poslines table').first();}";
-		$js .= "var p=t.closest('.div-table-responsive-no-min');if(p.length){p.after(w);}else if(t.length){t.after(w);}else{jQuery('#poslines').append(w);}},0);";
+		$js .= "var p=t.closest('.div-table-responsive-no-min');if(p.length){p.after(w);}else if(t.length){t.after(w);}else{jQuery('#poslines').append(w);}";
+		// Ecran plus petit : si la zone ticket defile, on la fait defiler jusqu'au bas de l'encadre (jamais la page).
+		$js .= "var e=w[0],c=e.parentNode;while(c&&c.nodeType===1&&c!==document.body){var oy=window.getComputedStyle(c).overflowY;";
+		$js .= "if((oy==='auto'||oy==='scroll')&&c.scrollHeight>c.clientHeight){var d=e.getBoundingClientRect().bottom-c.getBoundingClientRect().bottom;if(d>0){c.scrollTop+=d+4;}break;}c=c.parentNode;}},0);";
+		return $js;
+	}
+
+	/**
+	 * Ticket repris de l'ancienne caisse (import Kezia : statut Validee + paye = 1, jamais « Payee ») : le coeur ne montre
+	 * « Creer facture avoir » que sur une vente au statut Payee (takepos/invoice.php), le retour etait donc impossible en
+	 * caisse. On ajoute le meme bouton (meme fenetre ModalCreditNote, meme action creditnote du coeur : avoir brouillon qui
+	 * reprend les lignes, a reduire aux articles rendus, puis Reglement pour rembourser et valider avec le retour en stock).
+	 *
+	 * @param  string        $action Action d'invoice.php
+	 * @param  Facture|mixed $object Vente affichee
+	 * @return string                JS
+	 */
+	private function importedCreditNoteJs($action, $object)
+	{
+		global $langs, $user;
+
+		if (!in_array($action, array('history', 'valid', 'addline')) || !is_object($object) || empty($object->id)
+			|| (int) $object->type != Facture::TYPE_STANDARD || (int) $object->status != Facture::STATUS_VALIDATED || empty($object->paye)
+			|| getDolGlobalString('TAKEPOS_NO_CREDITNOTE') || !$user->hasRight('takepos', 'run')) {
+			return '';
+		}
+		$langs->load('bills');
+		$flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
+		$js = "setTimeout(function(){var P=jQuery('#poslines');if(!P.length||P.find('button').filter(function(){return /ModalCreditNote/.test(this.getAttribute('onclick')||'');}).length){return;}";
+		$js .= "var b=jQuery('<button type=\"button\" class=\"advtp-kzcredit\"></button>').text(".json_encode($langs->transnoentitiesnoconv('CreateCreditNote'), $flags).");";
+		$js .= "b.on('click',function(){if(typeof ModalBox==='function'){ModalBox('ModalCreditNote');}});";
+		$js .= "var c=P.find('#buttonclone');if(c.length){c.before(b);b.after(' ');}else{var t=P.find('#tablelines');if(t.length){t.before(jQuery('<div style=\"margin:6px 0;\"></div>').append(b));}else{P.prepend(b);}}},0);";
+		return $js;
+	}
+
+	/**
+	 * Bouton « Retour / echange » sur un ticket regle affiche (Historique, encaissement) : ouvre la fenetre de
+	 * js/returns.js.php (avoir des seules lignes rendues, ou remplacement a prix egal). Charge a la demande.
+	 *
+	 * @param  string        $action Action d'invoice.php
+	 * @param  Facture|mixed $object Vente affichee
+	 * @return string                JS
+	 */
+	private function returnsButtonJs($action, $object)
+	{
+		global $langs;
+
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_RETURNS') != 1 || !in_array($action, array('history', 'valid', 'addline')) || !is_object($object)
+			|| empty($object->id) || (int) $object->type != Facture::TYPE_STANDARD || empty($object->paye)
+			|| !in_array((int) $object->status, array(Facture::STATUS_VALIDATED, Facture::STATUS_CLOSED))) {
+			return '';
+		}
+		$langs->load('advancedtakepos@advancedtakepos');
+		$flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
+		$url = dol_buildpath('/advancedtakepos/js/returns.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/returns.js.php'));
+		$js = "window.advtpReturnsOpen=function(id){if(window.advtpReturns){window.advtpReturns(id);return;}jQuery.getScript(".json_encode($url, $flags).").done(function(){if(window.advtpReturns){window.advtpReturns(id);}});};";
+		$js .= "setTimeout(function(){var P=jQuery('#poslines');if(!P.length||P.find('.advtp-rtbtn').length){return;}";
+		$js .= "var b=jQuery('<button type=\"button\" class=\"advtp-rtbtn\" style=\"font-weight:600\"></button>').text(".json_encode($langs->transnoentitiesnoconv('AdvTakeposRtTitle'), $flags).");";
+		$js .= "b.on('click',function(){window.advtpReturnsOpen(".((int) $object->id).");});";
+		$js .= "var c=P.find('#buttonclone');if(c.length){c.before(b);b.after(' ');}else{var t=P.find('#tablelines');if(t.length){t.before(jQuery('<div style=\"margin:6px 0;\"></div>').append(b));}else{P.prepend(b);}}},0);";
+		return $js;
+	}
+
+	/**
+	 * Vente d'echange en attente (ADVANCEDTAKEPOS_RETURNS) : bandeau « avoir de X EUR deduit a l'encaissement » et, avant
+	 * la fenetre Reglement du coeur (CloseBill), reglement de l'echange (ajax/returns.php?rt=settle) : avoir valide,
+	 * difference rendue en especes si les articles donnes coutent moins, reste deduit de la vente en remise.
+	 *
+	 * @param  Facture|mixed $object Vente affichee
+	 * @return string                JS
+	 */
+	private function exchangePendingJs($object)
+	{
+		global $langs, $conf;
+
+		$flags = JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP;
+		$pend = null;
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_RETURNS') == 1 && is_object($object) && !empty($object->id) && (int) $object->type == Facture::TYPE_STANDARD
+			&& (int) $object->status == Facture::STATUS_DRAFT) {
+			dol_include_once('/advancedtakepos/lib/advancedtakepos_returns.lib.php');
+			$pend = AdvtpReturns::pendingExchange($this->db, (int) $object->id);
+		}
+		if (!$pend) {
+			return (getDolGlobalInt('ADVANCEDTAKEPOS_RETURNS') == 1) ? "window.advtpExch=null;" : '';
+		}
+		$langs->load('advancedtakepos@advancedtakepos');
+		$amt = price($pend[1], 0, $langs, 1, -1, 2, $conf->currency);
+		$js = "window.advtpExch={sid:".((int) $object->id).",url:".json_encode(dol_buildpath('/advancedtakepos/ajax/returns.php', 1), $flags).",tok:".json_encode(newToken(), $flags)
+			.",err:".json_encode($langs->transnoentitiesnoconv('AdvTakeposRtErrExchange'), $flags)."};";
+		$js .= "setTimeout(function(){var P=jQuery('#poslines');if(!P.length||P.find('.advtp-exchbanner').length){return;}";
+		$js .= "jQuery('<div class=\"advtp-exchbanner\" style=\"margin:6px 8px;padding:8px 12px;border-radius:8px;background:#fff4e0;border:1px solid #e0a030;font-weight:600\"></div>')";
+		$js .= ".text(".json_encode($langs->transnoentitiesnoconv('AdvTakeposRtExchangeBanner', $amt), $flags).").prependTo(P);},0);";
+		// Une seule enveloppe de CloseBill : elle regle l'echange de la vente affichee, puis ouvre la fenetre Reglement du coeur.
+		$js .= "if(typeof window.CloseBill==='function'&&!window.advtpExchWrap){window.advtpExchWrap=1;var advtpCB=window.CloseBill;";
+		$js .= "window.CloseBill=function(){var a=arguments,self=this,X=window.advtpExch,cur=parseInt(jQuery('#invoiceid').val()||0,10);";
+		$js .= "if(!X||!X.sid||X.sid!==cur){return advtpCB.apply(self,a);}";
+		$js .= "var t=(jQuery('#poslines').html()||'').match(/token=([a-f0-9]{32,})/);";
+		$js .= "jQuery.ajax({url:X.url+'?rt=settle',type:'POST',dataType:'json',data:{token:t?t[1]:X.tok,sid:X.sid}}).done(function(R){";
+		$js .= "if(!R||!R.ok){var m=(R&&R.error)?R.error:X.err;if(window.advtpAlert){window.advtpAlert(m);}else{alert(m);}return;}";
+		$js .= "window.advtpExch=null;var go=function(){jQuery('#poslines').load('invoice.php?place='+encodeURIComponent(place)+'&invoiceid='+X.sid,function(){advtpCB.apply(self,a);});};";
+		$js .= "if(R.msg){if(window.advtpAlert){window.advtpAlert(R.msg,{label:'OK',fn:go});}else{alert(R.msg);go();}}else{go();}";
+		$js .= "}).fail(function(){if(window.advtpAlert){window.advtpAlert(X.err);}else{alert(X.err);}});};}";
 		return $js;
 	}
 
@@ -2753,6 +2976,15 @@ class ActionsAdvancedTakepos
 			$buttons[] = array(
 				'title'  => '<span class="fa fa-envelope paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($langs->trans('AdvTakeposSend')).'</div>',
 				'action' => 'advtpSend();',
+			);
+		}
+		// Remplacement sans ticket (ADVANCEDTAKEPOS_RETURNS, decisions de Jose du 04/12) : tout vendeur ; meme article ou article
+		// au meme prix ; destination au choix.
+		if (getDolGlobalInt('ADVANCEDTAKEPOS_RETURNS') == 1) {
+			$rturl = dol_buildpath('/advancedtakepos/js/returns.js.php', 1).'?v='.((int) @filemtime(__DIR__.'/../js/returns.js.php'));
+			$buttons[] = array(
+				'title'  => '<span class="fa fa-exchange-alt paddingrightonly"></span><div class="trunc">'.dol_escape_htmltag($langs->trans('AdvTakeposRtNoTicketTitle')).'</div>',
+				'action' => "if(window.advtpReplaceNoTicket){advtpReplaceNoTicket();}else{jQuery.getScript('".dol_escape_js($rturl)."').done(function(){advtpReplaceNoTicket();});}",
 			);
 		}
 		// Mouvements d'especes en journee (apport, prelevement, depense) : fenetre de js/cashclose.js.php.

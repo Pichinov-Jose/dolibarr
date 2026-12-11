@@ -65,6 +65,17 @@ class InterfaceAdvancedTakeposTriggers extends DolibarrTriggers
 		// l'acompte encore brouillons qu'il portait.
 		// Retrait commande en caisse : a la validation du ticket, les colis charges dessus sont valides sans mouvement de
 		// stock (le ticket a sorti le stock) et clos ; la commande entierement remise est close et classee facturee.
+		// Retour en caisse (ADVANCEDTAKEPOS_RETURNS) : une fois l'avoir entre en stock (mouvement d'origine facture), les
+		// quantites rendues defectueuses passent a l'entrepot des defectueux (lib/advancedtakepos_returns.lib.php, onStockIn).
+		if ($action === 'STOCK_MOVEMENT' && isModEnabled('advancedtakepos') && getDolGlobalInt('ADVANCEDTAKEPOS_RETURNS') == 1
+			&& is_object($object) && (string) $object->origin_type === 'facture' && (float) $object->qty > 0) {
+			dol_include_once('/advancedtakepos/lib/advancedtakepos_returns.lib.php');
+			if (AdvtpReturns::onStockIn($this->db, $user, $object) < 0) {
+				$this->errors[] = $langs->transnoentitiesnoconv('AdvTakeposRtErrStock');
+				return -1;
+			}
+			return 0;
+		}
 		if ($action === 'BILL_VALIDATE' && isModEnabled('advancedtakepos') && $object instanceof Facture && (string) $object->module_source === 'takepos'
 			&& getDolGlobalInt('ADVANCEDTAKEPOS_ORDER_DEPOSIT') == 1 && isModEnabled('expedition')) {
 			dol_include_once('/advancedtakepos/lib/advancedtakepos_pickup.lib.php');
@@ -73,6 +84,15 @@ class InterfaceAdvancedTakeposTriggers extends DolibarrTriggers
 				return -1;
 			}
 			return 0;
+		}
+		// Vente d'echange supprimee avant l'encaissement : l'avoir brouillon qu'elle attendait est supprime aussi.
+		if ($action === 'BILL_DELETE' && isModEnabled('advancedtakepos') && $object instanceof Facture && (string) $object->module_source === 'takepos'
+			&& (int) $object->type == Facture::TYPE_STANDARD && getDolGlobalInt('ADVANCEDTAKEPOS_RETURNS') == 1) {
+			dol_include_once('/advancedtakepos/lib/advancedtakepos_returns.lib.php');
+			if (AdvtpReturns::onSaleDelete($this->db, $user, $object) < 0) {
+				$this->errors[] = $langs->transnoentitiesnoconv('AdvTakeposRtErrExchange');
+				return -1;
+			}
 		}
 		if (($action === 'BILL_PAYED' || $action === 'BILL_DELETE') && isModEnabled('advancedtakepos') && $object instanceof Facture
 			&& (string) $object->module_source === 'takepos') {

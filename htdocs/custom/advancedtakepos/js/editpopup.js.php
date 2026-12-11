@@ -320,6 +320,16 @@ if ($closelbl === 'Close' || $closelbl === 'Clôturer') {
 				catal = (openR < 100 && openUnit > 0) ? (openUnit / (1 - openR / 100)) : 0;
 			}
 			var net = num(value);
+			if (catal > 0 && net !== null && net > catal + 0.005) {
+				// Prix AU-DESSUS du tarif (demande de Jose du 03/12 : augmenter un prix en caisse) : une remise ne peut pas
+				// etre negative (la conversion retombait a 0 %, le prix ne bougeait pas). Le prix saisi devient le prix
+				// unitaire de la ligne, remise a zero, en une requete ; « Tarif initial » le remet au prix de la fiche.
+				jQuery.getJSON(UPLINE + '?token=' + freshToken() + '&place=' + place + '&idline=' + selectedline + '&number=' + encodeURIComponent(value) + '&remise=0', function (dd) {
+					if (dd && dd.ok) { if (typeof Refresh === 'function') { Refresh(); } close(); }
+					else { window.advtpAlert((dd && dd.error) ? dd.error : 'Error'); }
+				});
+				return;
+			}
 			if (catal > 0 && net !== null) {
 				// 4 decimales, comme la remise auto du module : a 2 decimales, 590 sur un PPC de 649 donnait
 				// 9,09 % et un net de 590,01. 2 decimales seulement quand le net retombe exactement sur le prix saisi.

@@ -11,6 +11,7 @@
  * Copyright (C) 2024-2026  Alexandre Spangaro  <alexandre@inovea-conseil.com>
  * Copyright (C) 2024-2025  Frédéric France		<frederic.france@free.fr>
  * Copyright (C) 2025       Lenin Rivas			<lenin.rivas777@gmail.com>
+ * Copyright (C) 2026		Jose Martinez			<jose.martinez@pichinov.com>
  *
  * This program is free software; you can redistribute it and/or modify
  * it under the terms of the GNU General Public License as published by
@@ -515,8 +516,7 @@ print '</td>';
 //Shippable Status
 if ($object->element == 'commande' && isModEnabled('stock') && isModEnabled('shipping') && !getDolGlobalString('ORDER_DISABLE_SHIPPABLE_ICON_ON_CARD') && ($object->status > 0 && $object->status < 3)) {
 	$coldisplay++;
-	print '<td class="linecolstock center">';
-
+	print '<td class="linecolstock center nowraponall">';
 
 	if ($line->fk_product > 0 && $line->product_type == 0) {
 		static $productstatcache = array();
@@ -524,10 +524,12 @@ if ($object->element == 'commande' && isModEnabled('stock') && isModEnabled('shi
 		if (empty($productstatcache[$line->fk_product])) {
 			$prod = new Product($this->db);
 			$prod->fetch($line->fk_product);
-			$prod->load_stock('nobatch,warehouseopen');
+			$prod->load_stock('nobatch,warehouseopen'); // Virtual stock is loaded too
 			$productstatcache[$line->fk_product]['stockreel'] = $prod->stock_reel;
+			$productstatcache[$line->fk_product]['stockvirtual'] = $prod->stock_theorique;
 		}
 		$stock = $productstatcache[$line->fk_product]['stockreel'];
+		$stockvirtual = $productstatcache[$line->fk_product]['stockvirtual'];
 		$reliquat = $line->qty;
 		if (!empty($object->expeditions[$line->id])) {
 			$reliquat -= $object->expeditions[$line->id];
@@ -538,8 +540,71 @@ if ($object->element == 'commande' && isModEnabled('stock') && isModEnabled('shi
 			} else {
 				print img_picto($langs->trans("Stock").': '.$stock, 'dolly', '', 0, 0, 0, '', 'error');
 			}
+			// The real and the virtual stock quantities next to the icon: already computed, shown at no cost
+			$langs->load("stocks");
+			$tooltip = $langs->trans("Stock").': '.$stock.' - '.$langs->trans("VirtualStock").': '.$stockvirtual;
+			print ' <span class="small nowraponall" title="'.dol_escape_htmltag($tooltip).'">';
+			print '<span class="'.($stock >= $reliquat ? 'ok' : 'error').'">'.price2num($stock, 'MS').'</span>';
+			print ' <span class="opacitymedium">/</span> ';
+			print '<span class="'.($stockvirtual >= $reliquat ? 'ok' : 'error').'">'.price2num($stockvirtual, 'MS').'</span>';
+			print '</span>';
 		} else {
 			print img_picto($langs->trans("Shipped"), 'statut5');
+		}
+	} else {
+		print '&nbsp;';
+	}
+	print '</td>';
+}
+// Received / to receive on a supplier order being or already received (received completely too, so a quantity
+// received over the ordered one stays visible): quantities of the validated or closed receptions (and of the
+// dispatches without reception), drafts shown apart. One query per order, cached for the other lines.
+if ($object->element == 'order_supplier' && isModEnabled('stock') && in_array((int) $object->status, array(3, 4, 5))) {	// 3 = ordered, 4 = received partially, 5 = received completely
+	$coldisplay++;
+	print '<td class="linecolreceived right nowraponall">';
+	if ($line->fk_product > 0 && $line->product_type == 0 && !($line->info_bits & 2) && $line->qty > 0) {
+		static $receivedcache = array();
+		if (!isset($receivedcache[$object->id])) {
+			$receivedcache[$object->id] = array();
+			$sqlreceived = "SELECT rb.fk_elementdet,";
+			$sqlreceived .= " SUM(CASE WHEN r.rowid IS NULL OR r.fk_statut > 0 THEN rb.qty ELSE 0 END) as qty_received,";
+			$sqlreceived .= " SUM(CASE WHEN r.fk_statut = 0 THEN rb.qty ELSE 0 END) as qty_draft";
+			$sqlreceived .= " FROM ".$this->db->prefix()."receptiondet_batch as rb";
+			$sqlreceived .= " LEFT JOIN ".$this->db->prefix()."reception as r ON r.rowid = rb.fk_reception";
+			$sqlreceived .= " WHERE rb.fk_element = ".((int) $object->id)." AND rb.element_type = 'supplier_order'";
+			$sqlreceived .= " GROUP BY rb.fk_elementdet";
+			$resqlreceived = $this->db->query($sqlreceived);
+			if ($resqlreceived) {
+				while ($objreceived = $this->db->fetch_object($resqlreceived)) {
+					$receivedcache[$object->id][(int) $objreceived->fk_elementdet] = array('received' => (float) $objreceived->qty_received, 'draft' => (float) $objreceived->qty_draft);
+				}
+				$this->db->free($resqlreceived);
+			}
+		}
+		$langs->load("sendings");
+		$qtyreceived = isset($receivedcache[$object->id][$line->id]) ? $receivedcache[$object->id][$line->id]['received'] : 0;
+		$qtydraft = isset($receivedcache[$object->id][$line->id]) ? $receivedcache[$object->id][$line->id]['draft'] : 0;
+		$qtytoreceive = $line->qty - $qtyreceived;
+		$receivedcompletely = ((int) $object->status == 5);
+		if ($receivedcompletely && empty($receivedcache[$object->id])) {
+			// Order set received completely without any reception or dispatch recorded (e.g. imported): nothing to say
+			print '&nbsp;';
+		} else {
+			print '<span title="'.dol_escape_htmltag($langs->trans("QtyReceived")).'">'.price2num($qtyreceived, 'MS').'</span>';
+			if ($qtytoreceive > 0) {
+				// Nothing is expected any more on an order received completely
+				if (!$receivedcompletely) {
+					print '<br><span class="small warning nowraponall">'.$langs->trans("QtyToReceive").' : '.price2num($qtytoreceive, 'MS').'</span>';
+				}
+			} elseif ($qtytoreceive < 0) {
+				// More received than ordered (a reception line may go over the order line): shown, nothing is blocked
+				print '<br><span class="small warning nowraponall">'.$langs->trans("QtyReceivedInExcess", price2num(-$qtytoreceive, 'MS')).'</span>';
+			} else {
+				print ' '.img_picto($langs->trans("Received"), 'check', 'class="valignmiddle opacitymedium"');
+			}
+			if ($qtydraft > 0) {
+				print '<br><span class="small opacitymedium nowraponall">+'.price2num($qtydraft, 'MS').' ('.$langs->trans("Draft").')</span>';
+			}
 		}
 	} else {
 		print '&nbsp;';

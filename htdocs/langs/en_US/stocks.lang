@@ -364,3 +364,4 @@ InventoryNumRefFreeDesc=The reference is typed manually when the inventory is cr
 Valuation=Valuation
 InventorySheetPdfModelDesc=Inventory sheet: expected quantity, counted quantity and gap per line. While the inventory is not recorded, the counted and gap columns are printed empty so the document can be used as a physical count sheet.
 InventoryRefTypedManually=Typed manually
+DeleteInventory=Delete inventory
